@@ -18,6 +18,12 @@ All notable changes to this project are documented here. The format follows
 - `gromak --restore` and every start also bring back windows a crash left
   off-screen.
 
+### Changed
+
+- Rounded corners are the default again: `corner_radius = 8` for the bar,
+  panels and launcher, and `decoration.square_corners = false` for windows.
+  Set `corner_radius = 0` and `square_corners = true` for the sharp look.
+
 ## [0.2.0] - 2026-11-22
 
 ### Added

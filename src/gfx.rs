@@ -194,9 +194,9 @@ pub fn rgba(c: u32, a: f32) -> D2D1_COLOR_F {
     }
 }
 
-/// Square corners, snapped to whole pixels (`corner_radius = 0`, the
-/// default), or rounded ones.
-static SHARP: AtomicBool = AtomicBool::new(true);
+/// Square corners, snapped to whole pixels (`corner_radius = 0`), or rounded
+/// ones (the default).
+static SHARP: AtomicBool = AtomicBool::new(false);
 
 /// Turns sharp corners on or off for every surface gromak draws.
 pub fn set_sharp(sharp: bool) {

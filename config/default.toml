@@ -53,7 +53,7 @@ mode = "auto"
 # Colour the Windows 11 window border of the focused window.
 borders = true
 # Square window corners instead of Windows 11's rounded ones.
-square_corners = true
+square_corners = false
 # Used when theme.source = "manual".
 active_border = "#8aadf4"
 inactive_border = "#363a4f"
@@ -81,10 +81,10 @@ muted = "#5b6078"
 # Opacity of the bar background (0.0 - 1.0). 1.0 is solid; lower it (and,
 # with style = "full", turn blur on) for a see-through bar.
 opacity = 1.0
-# 0: sharp, square corners everywhere (bar, panels, launcher), snapped to
-# whole pixels. Above 0: rounded corners; this is the islands' radius in
-# logical pixels.
-corner_radius = 0
+# Above 0: rounded corners (bar, panels, launcher); this is the islands'
+# radius in logical pixels. 0: sharp, square corners everywhere, snapped to
+# whole pixels.
+corner_radius = 8
 show_title = true
 show_clock = true
 clock_24h = true

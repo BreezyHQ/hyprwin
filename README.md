@@ -192,6 +192,7 @@ duration_ms = 220
 
 [decoration]
 borders = true
+square_corners = false # true squares off window corners
 active_border = "#8aadf4"
 inactive_border = "#363a4f"
 
@@ -201,7 +202,7 @@ style = "islands"       # or "full"
 blur = true             # frosted-glass backdrop (full style)
 height = 26
 opacity = 0.55       # background opacity, 0.0 - 1.0
-corner_radius = 10
+corner_radius = 8    # 0 for sharp corners everywhere
 font = "Goeist"           # built in; or an installed family / a .ttf file
 font_mono = "Goeist Mono" # numbers: clock, percentages
 font_size = 12

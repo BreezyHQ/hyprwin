@@ -140,7 +140,8 @@ pub struct Bar {
     pub muted: String,
     /// Opacity of the bar background, 0.0 (invisible) to 1.0 (solid).
     pub opacity: f32,
-    /// Corner radius of the islands in logical pixels.
+    /// Corner radius of the islands in logical pixels; 0 draws every surface
+    /// with sharp corners.
     pub corner_radius: i32,
     /// Legacy switches: `false` drops the `window` / `clock` module.
     pub show_title: bool,
@@ -405,7 +406,7 @@ impl Default for Decoration {
     fn default() -> Self {
         Decoration {
             borders: true,
-            square_corners: true,
+            square_corners: false,
             active_border: "#8aadf4".into(),
             inactive_border: "#363a4f".into(),
         }
@@ -427,7 +428,7 @@ impl Default for Bar {
             accent: "#8aadf4".into(),
             muted: "#5b6078".into(),
             opacity: 1.0,
-            corner_radius: 0,
+            corner_radius: 8,
             show_title: true,
             show_clock: true,
             clock_24h: true,
