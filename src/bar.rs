@@ -12,16 +12,17 @@
 //! and `modules_right` in the config ([`config::Module`]). The space between
 //! islands is fully transparent and click-through.
 //!
-//! The bar is a per-pixel-alpha layered window. Each frame is drawn with
-//! Direct2D/DirectWrite into a 32-bit DIB and pushed with
-//! `UpdateLayeredWindow`; there is no `WM_PAINT`. The window manager pushes
+//! The bar is a per-pixel-alpha layered window, drawn with
+//! Direct2D/DirectWrite on a [`Canvas`]; there is no `WM_PAINT`. Only the
+//! part that changed is painted and pushed to the screen. The window manager pushes
 //! a fresh [`BarState`] whenever something changes, and drawing only reads
 //! that state, so the bar never touches window-manager internals. Live data
-//! (clock, network, CPU, volume, custom widgets) is checked on a
-//! one-second timer and redraws the bar only when it changed.
+//! (clock, network, CPU, volume, custom widgets) is gathered on a
+//! one-second timer and redraws the bar only when it changed. A hidden bar
+//! (behind a fullscreen window) does nothing at all.
 
 use crate::config::{self, CustomModule, Module};
-use crate::gfx::{icon_bitmap, label, rgba, rounded, Factories, Label, Surface};
+use crate::gfx::{icon_bitmap, rgba, rounded, Canvas, Factories, Label, Labels};
 use crate::icons::Icon;
 use crate::layout::Rect;
 use crate::status::{self, Status};
@@ -35,19 +36,23 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
+    ID2D1Bitmap, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_CAP_STYLE_ROUND,
+    D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES,
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows_numerics::Vector2;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, SYSTEMTIME, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "hyprwin_bar";
 const CLOCK_TIMER: usize = 1;
+/// How often the live data is gathered.
+const CLOCK_MS: u32 = 1000;
+/// How late Windows may run that timer, to wake up for several at once.
+const CLOCK_TOLERANCE_MS: u32 = 100;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
 /// Redraw timer while the workspace indicator slides.
@@ -191,8 +196,9 @@ impl Live {
     fn gather(style: &Style) -> Live {
         let mut live = Live::default();
         if style.uses(&Module::Clock) {
-            live.time = clock_text(style.clock_24h);
-            live.date = date_text();
+            let now = win::local_time();
+            live.time = clock_text(&now, style.clock_24h);
+            live.date = date_text(&now);
         }
         if style.uses(&Module::Network) || style.uses(&Module::Bluetooth) {
             live.status = status::current();
@@ -222,7 +228,7 @@ impl Live {
 
 /// Device-dependent resources, recreated if Direct2D loses the device.
 struct Gfx {
-    target: ID2D1DCRenderTarget,
+    canvas: Canvas,
     brush: ID2D1SolidColorBrush,
     regular: IDWriteTextFormat,
     strong: IDWriteTextFormat,
@@ -232,25 +238,49 @@ struct Gfx {
     round: ID2D1StrokeStyle,
     /// The icon bitmap and the `HICON` it was made from.
     icon: Option<(isize, ID2D1Bitmap)>,
+    /// Text layouts of the previous frame.
+    labels: Labels,
+    /// What is on the canvas now.
+    painted: Option<[Group; 3]>,
 }
 
 struct Model {
     rect: Rect,
     style: Style,
     state: BarState,
-    surface: Option<Surface>,
     gfx: Option<Gfx>,
     notice: Option<(String, Instant)>,
     hover: Option<Hit>,
     tracking_mouse: bool,
     /// Clickable x-ranges.
     hits: Vec<(f32, f32, Hit)>,
-    /// The live data last drawn.
+    /// The live data shown, as of the last tick.
     live: Live,
+    /// Behind a fullscreen window: nothing is gathered or drawn.
+    hidden: bool,
     /// The sliding active-workspace highlight.
     indicator: Option<Indicator>,
     /// An animation is running and needs more frames.
     animating: bool,
+}
+
+impl Model {
+    fn new(rect: Rect, style: Style) -> Model {
+        Model {
+            rect,
+            live: Live::gather(&style),
+            hidden: false,
+            style,
+            state: BarState::default(),
+            gfx: None,
+            notice: None,
+            hover: None,
+            tracking_mouse: false,
+            hits: Vec::new(),
+            indicator: None,
+            animating: false,
+        }
+    }
 }
 
 thread_local! {
@@ -275,12 +305,34 @@ pub fn init() {
     }
 }
 
-/// Redraws every bar now (e.g. after the volume changed from a panel).
+/// Brings every bar up to date now (e.g. after the volume changed from a
+/// panel).
 pub fn refresh_all() {
     let keys: Vec<isize> = MODELS.with(|m| m.borrow().keys().copied().collect());
     for key in keys {
-        render(key);
+        tick(key);
     }
+}
+
+/// Gathers the live data and redraws the bar if anything on it changed.
+fn tick(hwnd: isize) {
+    let stale = with_model(hwnd, |m| {
+        if m.hidden {
+            return false;
+        }
+        let expired = m.notice.as_ref().is_some_and(|(_, until)| Instant::now() >= *until);
+        let live = Live::gather(&m.style);
+        let changed = live != m.live;
+        m.live = live;
+        expired || changed
+    });
+    if stale == Some(true) {
+        render(hwnd);
+    }
+}
+
+fn start_clock(hwnd: HWND) {
+    unsafe { SetCoalescableTimer(hwnd, CLOCK_TIMER, CLOCK_MS, None, CLOCK_TOLERANCE_MS) };
 }
 
 /// A bar window on one monitor.
@@ -318,26 +370,11 @@ impl Bar {
         if style.needs_status_thread() {
             status::start();
         }
-        let model = Model {
-            rect,
-            style,
-            state: BarState::default(),
-            surface: Surface::new(rect.w, rect.h),
-            gfx: None,
-            notice: None,
-            hover: None,
-            tracking_mouse: false,
-            hits: Vec::new(),
-            live: Live::default(),
-            indicator: None,
-            animating: false,
-        };
+        let model = Model::new(rect, style);
         MODELS.with(|m| m.borrow_mut().insert(hwnd as isize, model));
         render(hwnd as isize);
-        unsafe {
-            SetTimer(hwnd, CLOCK_TIMER, 1000, None);
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
+        start_clock(hwnd);
+        unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         Some(Bar { hwnd: hwnd as isize })
     }
 
@@ -379,6 +416,7 @@ impl Bar {
             status::start();
         }
         with_model(self.hwnd, |model| {
+            model.live = Live::gather(&style);
             model.style = style;
             model.gfx = None;
         });
@@ -386,6 +424,20 @@ impl Bar {
     }
 
     pub fn set_visible(&self, visible: bool) {
+        let was_hidden = with_model(self.hwnd, |model| std::mem::replace(&mut model.hidden, !visible));
+        match (was_hidden, visible) {
+            // Up to date before it shows.
+            (Some(true), true) => {
+                with_model(self.hwnd, |model| model.live = Live::gather(&model.style));
+                render(self.hwnd);
+                start_clock(self.hwnd as HWND);
+            }
+            (Some(false), false) => unsafe {
+                KillTimer(self.hwnd as HWND, CLOCK_TIMER);
+                KillTimer(self.hwnd as HWND, SLIDE_TIMER);
+            },
+            _ => {}
+        }
         unsafe {
             ShowWindow(self.hwnd as HWND, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
@@ -429,13 +481,7 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_TIMER => {
-            let stale = with_model(key, |m| {
-                let expired = m.notice.as_ref().is_some_and(|(_, until)| Instant::now() >= *until);
-                expired || Live::gather(&m.style) != m.live
-            });
-            if stale == Some(true) {
-                render(key);
-            }
+            tick(key);
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
@@ -548,8 +594,7 @@ fn hit(hits: &[(f32, f32, Hit)], x: f32) -> Option<Hit> {
     hits.iter().find(|(l, r, _)| x >= *l && x < *r).map(|h| h.2.clone())
 }
 
-fn clock_text(twenty_four_hour: bool) -> String {
-    let t = win::local_time();
+fn clock_text(t: &SYSTEMTIME, twenty_four_hour: bool) -> String {
     if twenty_four_hour {
         format!("{:02}:{:02}", t.wHour, t.wMinute)
     } else {
@@ -561,10 +606,9 @@ fn clock_text(twenty_four_hour: bool) -> String {
     }
 }
 
-fn date_text() -> String {
+fn date_text(t: &SYSTEMTIME) -> String {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let t = win::local_time();
     format!("{} {} {}", DAYS[t.wDayOfWeek as usize % 7], t.wDay, MONTHS[(t.wMonth as usize + 11) % 12])
 }
 
@@ -572,14 +616,24 @@ fn date_text() -> String {
 fn render(hwnd: isize) {
     crate::gfx::with_factories(|factories| {
         with_model(hwnd, |model| unsafe {
-            if let Err(e) = draw(factories, model) {
-                // Most likely a lost device: rebuild resources next time.
-                warn!("bar: draw failed: {e}");
-                model.gfx = None;
-                return;
+            if model.hidden {
+                return; // drawn when it shows again
             }
-            if let Some(surface) = &model.surface {
-                crate::gfx::present(hwnd, surface, model.rect, 255);
+            match draw(factories, model) {
+                Ok(Some(columns)) => {
+                    if let Some(gfx) = &mut model.gfx {
+                        if !gfx.canvas.present(hwnd, model.rect, columns) {
+                            gfx.painted = None; // push everything next time
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    // Rebuild the drawing resources next time.
+                    warn!("bar: draw failed: {e}");
+                    model.gfx = None;
+                    return;
+                }
             }
             // Keep drawing frames while the indicator slides (~120 fps timer;
             // Windows rounds it to the system timer resolution).
@@ -595,7 +649,7 @@ fn render(hwnd: isize) {
 // ----- layout -----------------------------------------------------------------
 
 /// The small glyph in front of a widget's text.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Glyph {
     Network(Status),
     Bluetooth(Status),
@@ -603,13 +657,30 @@ enum Glyph {
     Speaker(f32, bool),
 }
 
-/// One measured widget, ready to paint.
+/// A workspace number, placed relative to the left edge of its widget.
+#[derive(PartialEq)]
+struct Pill {
+    item: WsItem,
+    number: Label,
+    x: f32,
+    width: f32,
+}
+
+/// One measured widget, ready to paint. Pieces that compare equal look the
+/// same (hovering aside), which is how [`paint`] finds what changed.
+#[derive(PartialEq)]
 enum Piece {
-    Workspaces,
+    Workspaces {
+        pills: Vec<Pill>,
+        width: f32,
+        focused: bool,
+    },
     Window {
         title: Label,
         color: D2D1_COLOR_F,
-        strong: bool,
+        /// The window's icon (0 for none) and the room it takes.
+        icon: isize,
+        icon_w: f32,
     },
     Clock {
         date: Label,
@@ -663,32 +734,25 @@ impl Metrics {
     }
 }
 
-/// Width of the workspace pills, and each pill's (item, label, x, width)
-/// relative to the group's left edge.
-fn workspace_pills(
-    f: &Factories,
-    gfx: &Gfx,
-    state: &BarState,
-    m: &Metrics,
-    w: f32,
-) -> (f32, Vec<(WsItem, Label, f32, f32)>) {
-    let mut items = Vec::new();
+/// The workspace pills, side by side.
+unsafe fn workspaces(f: &Factories, gfx: &Gfx, state: &BarState, m: &Metrics, w: f32) -> Piece {
+    let mut pills = Vec::with_capacity(state.workspaces.len());
     let mut x = 0.0;
     for item in &state.workspaces {
         let format = if item.active { &gfx.mono_strong } else { &gfx.mono };
-        let Some(number) = (unsafe { label(f, format, &(item.index + 1).to_string(), w, m.h) }) else { continue };
-        let pill_w = m.pill_h.max(number.width + m.pad);
-        items.push((item.clone(), number, x, pill_w));
-        x += pill_w + 3.0 * m.s;
+        let Some(number) = gfx.labels.get(f, format, &(item.index + 1).to_string(), w, m.h) else { continue };
+        let width = m.pill_h.max(number.width + m.pad);
+        pills.push(Pill { item: item.clone(), number, x, width });
+        x += width + 3.0 * m.s;
     }
-    ((x - 3.0 * m.s).max(0.0), items)
+    Piece::Workspaces { pills, width: (x - 3.0 * m.s).max(0.0), focused: state.focused_monitor }
 }
 
 impl Piece {
-    fn width(&self, m: &Metrics, workspaces_w: f32) -> f32 {
+    fn width(&self, m: &Metrics) -> f32 {
         match self {
-            Piece::Workspaces => workspaces_w,
-            Piece::Window { title, .. } => title.width,
+            Piece::Workspaces { width, .. } => *width,
+            Piece::Window { title, icon_w, .. } => icon_w + title.width,
             Piece::Clock { date, time } => date.width + 2.0 * (9.0 * m.s).round() + (3.0 * m.s).max(2.0) + time.width,
             Piece::Chip { glyph, caption, text, .. } => {
                 let mut w = 0.0;
@@ -709,8 +773,17 @@ impl Piece {
     /// Workspace pills reach the island's edge more closely than text.
     fn edge(&self, m: &Metrics) -> f32 {
         match self {
-            Piece::Workspaces => m.pad,
+            Piece::Workspaces { .. } => m.pad,
             _ => m.inner,
+        }
+    }
+
+    /// Whether this is the widget `hit` points at.
+    fn owns(&self, hit: &Hit) -> bool {
+        match (self, hit) {
+            (Piece::Workspaces { .. }, Hit::Workspace(_)) | (Piece::Clock { .. }, Hit::Date | Hit::Time) => true,
+            (Piece::Chip { module, .. }, Hit::Module(hovered)) => module == hovered,
+            _ => false,
         }
     }
 }
@@ -721,33 +794,35 @@ unsafe fn piece(
     gfx: &Gfx,
     model: &Model,
     module: &Module,
-    live: &Live,
+    m: &Metrics,
     title_max: f32,
 ) -> Option<Piece> {
-    let style = &model.style;
+    let (style, live) = (&model.style, &model.live);
     let (w, h) = (model.rect.w as f32, model.rect.h as f32);
     let fg = style.foreground;
+    let label = |format, text: &str, max_w| gfx.labels.get(f, format, text, max_w, h);
     let chip = |glyph: Option<Glyph>, caption: Option<&str>, text: Option<&str>, strong: bool, max: f32, color| {
-        let caption = caption.and_then(|c| label(f, &gfx.regular, c, w, h));
-        let text = text.and_then(|t| label(f, if strong { &gfx.mono_strong } else { &gfx.regular }, t, max, h));
+        let caption = caption.and_then(|c| label(&gfx.regular, c, w));
+        let text = text.and_then(|t| label(if strong { &gfx.mono_strong } else { &gfx.regular }, t, max));
         Some(Piece::Chip { module: module.clone(), glyph, caption, text, color })
     };
     match module {
-        Module::Workspaces => Some(Piece::Workspaces),
+        Module::Workspaces => Some(workspaces(f, gfx, &model.state, m, w)),
         Module::Window => {
             if let Some((msg, _)) = &model.notice {
-                let title = label(f, &gfx.strong, msg, title_max, h)?;
-                return Some(Piece::Window { title, color: rgba(style.accent, 1.0), strong: true });
+                let title = label(&gfx.strong, msg, title_max)?;
+                return Some(Piece::Window { title, color: rgba(style.accent, 1.0), icon: 0, icon_w: 0.0 });
             }
             if model.state.title.is_empty() || title_max <= 0.0 {
                 return None;
             }
-            let title = label(f, &gfx.regular, &model.state.title, title_max, h)?;
-            Some(Piece::Window { title, color: rgba(fg, 0.92), strong: false })
+            let title = label(&gfx.regular, &model.state.title, title_max)?;
+            let icon = gfx.icon.as_ref().map_or(0, |(handle, _)| *handle);
+            Some(Piece::Window { title, color: rgba(fg, 0.92), icon, icon_w: icon_width(gfx, model, m) })
         }
         Module::Clock => Some(Piece::Clock {
-            date: label(f, &gfx.regular, &live.date, w, h)?,
-            time: label(f, &gfx.mono_strong, &live.time, w, h)?,
+            date: label(&gfx.regular, &live.date, w)?,
+            time: label(&gfx.mono_strong, &live.time, w)?,
         }),
         Module::Network => chip(Some(Glyph::Network(live.status?)), None, None, false, 0.0, rgba(fg, 1.0)),
         Module::Bluetooth => {
@@ -787,260 +862,313 @@ unsafe fn piece(
     }
 }
 
-unsafe fn draw(f: &Factories, model: &mut Model) -> windows::core::Result<()> {
-    if model.surface.is_none() {
-        return Ok(());
+/// The room the window icon takes in front of the title.
+fn icon_width(gfx: &Gfx, model: &Model, m: &Metrics) -> f32 {
+    if gfx.icon.is_some() && model.notice.is_none() {
+        (16.0 * m.s).round() + (9.0 * m.s).round()
+    } else {
+        0.0
     }
+}
+
+/// The widgets of one side of the bar, where they go, and what was hovered.
+#[derive(Default)]
+struct Group {
+    pieces: Vec<Piece>,
+    start: f32,
+    width: f32,
+    hover: Option<Hit>,
+    /// Clickable x-ranges, known once it was painted.
+    hits: Vec<(f32, f32, Hit)>,
+}
+
+impl Group {
+    fn new(pieces: Vec<Piece>, m: &Metrics, hover: Option<&Hit>) -> Group {
+        let width = match (pieces.first(), pieces.last()) {
+            (Some(first), Some(last)) => {
+                let content: f32 = pieces.iter().map(|p| p.width(m)).sum();
+                content + m.gap * (pieces.len() - 1) as f32 + first.edge(m) + last.edge(m)
+            }
+            _ => 0.0,
+        };
+        let hover = hover.filter(|hit| pieces.iter().any(|p| p.owns(hit))).cloned();
+        Group { pieces, start: 0.0, width, hover, hits: Vec::new() }
+    }
+
+    fn looks_like(&self, other: &Group) -> bool {
+        self.start == other.start
+            && self.width == other.width
+            && self.hover == other.hover
+            && self.pieces == other.pieces
+    }
+
+    /// The pixel columns it covers (none if it is empty).
+    fn columns(&self) -> Option<(i32, i32)> {
+        (self.width > 0.0).then(|| (self.start.floor() as i32, (self.start + self.width).ceil() as i32))
+    }
+}
+
+/// Measures the bar's three groups and works out where they go.
+unsafe fn arrange(f: &Factories, gfx: &Gfx, model: &Model, m: &Metrics) -> [Group; 3] {
+    let style = &model.style;
+    let (w, s) = (model.rect.w as f32, m.s);
+    // The sides first; the centre group (usually the window title) gets
+    // the room left between them.
+    let build = |side: &mut dyn Iterator<Item = &Module>, title_max: f32| -> Group {
+        let pieces = side.filter_map(|module| piece(f, gfx, model, module, m, title_max)).collect();
+        Group::new(pieces, m, model.hover.as_ref())
+    };
+    let [left, middle, right] = &style.modules;
+    let side_title = (w * 0.25).round();
+    let left = build(&mut left.iter(), side_title);
+    let mut right = build(&mut right.iter(), side_title);
+    right.start = w - right.width;
+    let outer_gap = (10.0 * s).round();
+    // Centred on the bar when possible, else in whatever room is left.
+    let centred_room = w - 2.0 * left.width.max(right.width) - 2.0 * outer_gap;
+    let free_room = w - left.width - right.width - 2.0 * outer_gap;
+    let room = if centred_room > 200.0 * s { centred_room } else { free_room };
+    // A notice replaces the title, or comes first where there is none.
+    let notice = if model.notice.is_some() && !style.uses(&Module::Window) { &[Module::Window][..] } else { &[] };
+    let middle = || notice.iter().chain(middle);
+    let without_title = build(&mut middle().filter(|m| **m != Module::Window), 0.0).width;
+    let icon_w = icon_width(gfx, model, m);
+    let title_max = (room.min(w * 0.5) - without_title - 2.0 * m.inner - icon_w - m.gap).max(0.0);
+    let mut center = build(&mut middle(), title_max);
+    center.start =
+        ((w - center.width) / 2.0).max(left.width + outer_gap).min(w - right.width - outer_gap - center.width);
+    [left, center, right]
+}
+
+// ----- painting ---------------------------------------------------------------
+
+/// Brings the bar's surface up to date. Returns the pixel columns that
+/// changed, or `None` if it already looked right.
+unsafe fn draw(f: &Factories, model: &mut Model) -> windows::core::Result<Option<(i32, i32)>> {
     if model.gfx.is_none() {
-        model.gfx = Some(create_gfx(f, &model.style)?);
+        model.gfx = Some(create_gfx(f, &model.style, model.rect.w, model.rect.h)?);
     }
     if model.notice.as_ref().is_some_and(|(_, until)| Instant::now() >= *until) {
         model.notice = None;
     }
-    let style = model.style.clone();
-    let live = Live::gather(&style);
-    let (w, h) = (model.rect.w as f32, model.rect.h as f32);
-    let m = Metrics::new(&style, h);
-    let s = m.s;
-
     // Keep the focused window's icon bitmap current.
-    {
-        let gfx = model.gfx.as_mut().expect("just created");
+    if let Some(gfx) = &mut model.gfx {
         let icon = model.state.icon;
-        if gfx.icon.as_ref().map(|(handle, _)| *handle) != Some(icon) {
-            gfx.icon = if icon != 0 { icon_bitmap(f, &gfx.target, icon).map(|b| (icon, b)) } else { None };
+        if gfx.icon.as_ref().map_or(0, |(handle, _)| *handle) != icon {
+            gfx.icon = if icon != 0 { icon_bitmap(f, gfx.canvas.target(), icon).map(|b| (icon, b)) } else { None };
         }
     }
     let gfx = model.gfx.as_ref().expect("just created");
-    let (workspaces_w, pills) = workspace_pills(f, gfx, &model.state, &m, w);
-    let icon_w =
-        if gfx.icon.is_some() && model.notice.is_none() { (16.0 * s).round() + (9.0 * s).round() } else { 0.0 };
+    let m = Metrics::new(&model.style, model.rect.h as f32);
+    let mut groups = arrange(f, gfx, model, &m);
+    gfx.labels.end_frame();
 
-    // ── Layout ───────────────────────────────────────────────────────────
-    // The sides first; the centre group (usually the window title) gets
-    // the room left between them.
-    let mut modules = style.modules.clone();
-    if model.notice.is_some() && !modules.iter().any(|side| side.contains(&Module::Window)) {
-        modules[1].insert(0, Module::Window);
-    }
-    let build = |side: &[Module], title_max: f32| -> Vec<Piece> {
-        side.iter().filter_map(|module| piece(f, gfx, model, module, &live, title_max)).collect()
-    };
-    let group_w = |pieces: &[Piece]| -> f32 {
-        if pieces.is_empty() {
-            return 0.0;
+    // Repaint from the first to the last column that changed. Between two
+    // ticks that is usually one group, if anything.
+    let full = (0, model.rect.w);
+    let mut dirty: Option<(i32, i32)> = None;
+    let mut mark = |columns: Option<(i32, i32)>| {
+        if let Some((l, r)) = columns {
+            let (dl, dr) = dirty.unwrap_or((l, r));
+            dirty = Some((dl.min(l).max(full.0), dr.max(r).min(full.1)));
         }
-        let content: f32 = pieces
-            .iter()
-            .map(|p| {
-                p.width(&m, workspaces_w) + if matches!(p, Piece::Window { strong: false, .. }) { icon_w } else { 0.0 }
-            })
-            .sum();
-        content + m.gap * (pieces.len() - 1) as f32 + pieces[0].edge(&m) + pieces[pieces.len() - 1].edge(&m)
     };
-    let side_title = (w * 0.25).round();
-    let left = build(&modules[0], side_title);
-    let right = build(&modules[2], side_title);
-    let (left_w, right_w) = (group_w(&left), group_w(&right));
-    let outer_gap = (10.0 * s).round();
-    // Centred on the bar when possible, else in whatever room is left.
-    let centred_room = w - 2.0 * left_w.max(right_w) - 2.0 * outer_gap;
-    let free_room = w - left_w - right_w - 2.0 * outer_gap;
-    let center_without_title =
-        group_w(&build(&modules[1].iter().filter(|m| **m != Module::Window).cloned().collect::<Vec<_>>(), 0.0));
-    let room = if centred_room > 200.0 * s { centred_room } else { free_room };
-    let title_max = (room.min(w * 0.5) - center_without_title - 2.0 * m.inner - icon_w - m.gap).max(0.0);
-    let center = build(&modules[1], title_max);
-    let center_w = group_w(&center);
-    let center_l = ((w - center_w) / 2.0).max(left_w + outer_gap).min(w - right_w - outer_gap - center_w);
+    match &gfx.painted {
+        Some(painted) => {
+            for (new, old) in groups.iter().zip(painted) {
+                let slides = model.animating && new.pieces.iter().any(|p| matches!(p, Piece::Workspaces { .. }));
+                if slides || !new.looks_like(old) {
+                    mark(old.columns());
+                    mark(new.columns());
+                }
+            }
+        }
+        None => mark(Some(full)),
+    }
+    let Some((l, r)) = dirty.filter(|(l, r)| l < r) else { return Ok(None) };
 
-    // ── Background ───────────────────────────────────────────────────────
-    crate::gfx::bind(&gfx.target, model.surface.as_ref().expect("checked"), model.rect.w, model.rect.h)?;
-    gfx.target.BeginDraw();
-    gfx.target.Clear(Some(&rgba(0, 0.0)));
-    let target = &gfx.target;
-    let brush = &gfx.brush;
+    let mut indicator = model.indicator;
+    gfx.canvas.begin(l, r);
+    if model.style.full {
+        // One tinted strip (over the blur, when on) with a hairline along
+        // the bottom.
+        let (left, right, h) = (l as f32, r as f32, m.h);
+        let (target, brush) = (gfx.canvas.target(), &gfx.brush);
+        brush.SetColor(&rgba(model.style.background, model.style.opacity));
+        target.FillRectangle(&D2D_RECT_F { left, top: 0.0, right, bottom: h }, brush);
+        brush.SetColor(&rgba(model.style.foreground, 0.08));
+        target.FillRectangle(&D2D_RECT_F { left, top: h - 1.0, right, bottom: h }, brush);
+    }
+    for (i, group) in groups.iter_mut().enumerate() {
+        group.hits = match (&gfx.painted, group.columns()) {
+            (_, Some((gl, gr))) if gl < r && gr > l => paint_group(f, gfx, model, &m, group, &mut indicator),
+            (Some(painted), _) => painted[i].hits.clone(),
+            _ => Vec::new(),
+        };
+    }
+    gfx.canvas.end(l, r)?;
+
+    model.hits = groups.iter().flat_map(|g| g.hits.iter().cloned()).collect();
+    model.animating = indicator.is_some_and(|ind| !ind.done());
+    model.indicator = indicator;
+    if let Some(gfx) = &mut model.gfx {
+        gfx.painted = Some(groups);
+    }
+    Ok(Some((l, r)))
+}
+
+/// Paints one group: its island and its widgets. Returns the clickable
+/// ranges.
+unsafe fn paint_group(
+    f: &Factories,
+    gfx: &Gfx,
+    model: &Model,
+    m: &Metrics,
+    group: &Group,
+    indicator: &mut Option<Indicator>,
+) -> Vec<(f32, f32, Hit)> {
+    let style = &model.style;
+    let (h, s) = (m.h, m.s);
+    let (target, brush) = (gfx.canvas.target(), &gfx.brush);
     let fill = |r: &D2D1_ROUNDED_RECT, color: D2D1_COLOR_F| {
         brush.SetColor(&color);
         target.FillRoundedRectangle(r, brush);
-    };
-    if style.full {
-        // One tinted strip (over the blur, when on) with a hairline along
-        // the bottom.
-        brush.SetColor(&rgba(style.background, style.opacity));
-        target.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h }, brush);
-        brush.SetColor(&rgba(style.foreground, 0.08));
-        target.FillRectangle(&D2D_RECT_F { left: 0.0, top: h - 1.0, right: w, bottom: h }, brush);
-    }
-    // Islands: flat rounded shapes with a hairline border.
-    let island = |l: f32, r: f32| {
-        if style.full || r <= l {
-            return;
-        }
-        let radius = style.radius;
-        fill(&rounded(l, 0.0, r, h, radius), rgba(style.background, style.opacity));
-        crate::gfx::border(target, brush, (l, 0.0, r, h), radius, rgba(style.foreground, 0.10));
     };
     let text = |l: &Label, x: f32, color: D2D1_COLOR_F| {
         brush.SetColor(&color);
         target.DrawTextLayout(Vector2 { X: x, Y: 0.0 }, &l.layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
     };
-
-    // ── Groups ───────────────────────────────────────────────────────────
-    model.hits.clear();
-    model.animating = false;
-    let mut indicator = model.indicator;
-    let mut animating = false;
-    let hover = model.hover.clone();
-    let mut hits: Vec<(f32, f32, Hit)> = Vec::new();
-    for (pieces, start, width) in [(&left, 0.0, left_w), (&center, center_l, center_w), (&right, w - right_w, right_w)]
-    {
-        if pieces.is_empty() {
-            continue;
-        }
-        island(start, start + width);
-        let mut x = start + pieces[0].edge(&m);
-        for (i, piece) in pieces.iter().enumerate() {
-            if i > 0 {
-                x += m.gap;
-            }
-            let pw = piece.width(&m, workspaces_w);
-            let cy = h / 2.0;
-            let hovered = |hit: &Hit| hover.as_ref() == Some(hit);
-            let highlight = |l: f32, r: f32| {
-                fill(
-                    &rounded(l, m.hover_inset, r, h - m.hover_inset, (m.pill_h * 0.32).round()),
-                    rgba(style.foreground, 0.10),
-                );
-            };
-            match piece {
-                Piece::Workspaces => {
-                    let radius = (m.pill_h * 0.32).round();
-                    if let Some((_, _, tx, tw)) = pills.iter().find(|p| p.0.active) {
-                        let target_pos = (x + tx, *tw);
-                        let shown = indicator.map_or(target_pos, |ind| ind.current());
-                        match indicator {
-                            Some(ind) if ind.to == target_pos => {}
-                            Some(_) => {
-                                indicator = Some(Indicator { from: shown, to: target_pos, start: Instant::now() })
-                            }
-                            None => {
-                                indicator = Some(Indicator { from: target_pos, to: target_pos, start: Instant::now() })
-                            }
-                        }
-                        let ind = indicator.expect("just set");
-                        let (ix, iw) = ind.current();
-                        animating = !ind.done();
-                        let accent = if model.state.focused_monitor { style.accent } else { style.muted };
-                        fill(&rounded(ix, m.pad, ix + iw, m.pad + m.pill_h, radius), rgba(accent, 1.0));
-                    }
-                    for (item, number, px, pill_w) in &pills {
-                        let px = x + px;
-                        let color = if item.active {
-                            rgba(style.background, 1.0)
-                        } else {
-                            if hovered(&Hit::Workspace(item.index)) {
-                                fill(
-                                    &rounded(px, m.pad, px + pill_w, m.pad + m.pill_h, radius),
-                                    rgba(style.foreground, 0.12),
-                                );
-                            }
-                            if item.agent {
-                                rgba(style.accent, 1.0)
-                            } else if item.occupied {
-                                rgba(style.foreground, 0.9)
-                            } else {
-                                rgba(style.muted, 1.0)
-                            }
-                        };
-                        text(number, px + (pill_w - number.width) / 2.0, color);
-                        hits.push((px, px + pill_w, Hit::Workspace(item.index)));
-                    }
-                }
-                Piece::Window { title, color, strong } => {
-                    let mut tx = x;
-                    if !strong {
-                        if let Some((_, bitmap)) = &gfx.icon {
-                            let size = (16.0 * s).round();
-                            let top = ((h - size) / 2.0).round();
-                            let dest = D2D_RECT_F { left: tx, top, right: tx + size, bottom: top + size };
-                            target.DrawBitmap(bitmap, Some(&dest), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
-                            tx += icon_w;
-                            x += icon_w;
-                        }
-                    }
-                    text(title, tx, *color);
-                }
-                Piece::Clock { date, time } => {
-                    let dot = (3.0 * s).max(2.0);
-                    let sep = (9.0 * s).round();
-                    text(date, x, rgba(style.foreground, 0.6));
-                    hits.push((x - m.hover_pad, x + date.width + sep / 2.0, Hit::Date));
-                    let mut cx = x + date.width + sep;
-                    fill(&rounded(cx, cy - dot / 2.0, cx + dot, cy + dot / 2.0, dot / 2.0), rgba(style.accent, 0.9));
-                    cx += dot + sep;
-                    text(time, cx, rgba(style.foreground, 1.0));
-                    hits.push((cx - sep / 2.0, cx + time.width + m.hover_pad, Hit::Time));
-                }
-                Piece::Chip { module, glyph, caption, text: label_text, color } => {
-                    let hit_kind = Hit::Module(module.clone());
-                    let clickable = match module {
-                        Module::Custom(name) => style.custom.get(name).is_some_and(|c| {
-                            [&c.on_click, &c.on_right_click, &c.on_scroll_up, &c.on_scroll_down]
-                                .iter()
-                                .any(|cmd| !cmd.is_empty())
-                        }),
-                        _ => true,
-                    };
-                    let (hl, hr) = (x - m.hover_pad, x + pw + m.hover_pad);
-                    if clickable && hovered(&hit_kind) {
-                        highlight(hl, hr);
-                    }
-                    let mut cx = x;
-                    if let Some(glyph) = glyph {
-                        let painter = Icon { f, target, brush, round: &gfx.round, x: cx, cy, size: m.glyph };
-                        match *glyph {
-                            Glyph::Network(st) => painter.network(&st, style.foreground),
-                            Glyph::Bluetooth(st) => painter.bluetooth(st.bluetooth, style.foreground, style.accent),
-                            Glyph::Ring(v) => {
-                                // Calm until busy: the ring turns to the accent colour above 80%.
-                                let lit = if v > 0.8 { rgba(style.accent, 1.0) } else { rgba(style.foreground, 0.85) };
-                                painter.ring(v, (2.2 * s).max(1.5), lit, rgba(style.foreground, 0.16))
-                            }
-                            Glyph::Speaker(level, muted) => {
-                                painter.speaker(level, muted, *color, rgba(style.foreground, 0.2))
-                            }
-                        }
-                        cx += m.glyph;
-                    }
-                    if let Some(caption) = caption {
-                        cx += m.glyph_gap;
-                        text(caption, cx, rgba(style.foreground, 0.45));
-                        cx += caption.width;
-                    }
-                    if let Some(l) = label_text {
-                        if cx > x {
-                            cx += m.glyph_gap;
-                        }
-                        text(l, cx, *color);
-                    }
-                    if clickable {
-                        hits.push((hl, hr, hit_kind));
-                    }
-                }
-            }
-            x += pw;
-        }
+    let hovered = |hit: &Hit| group.hover.as_ref() == Some(hit);
+    let highlight = |l: f32, r: f32| {
+        fill(&rounded(l, m.hover_inset, r, h - m.hover_inset, (m.pill_h * 0.32).round()), rgba(style.foreground, 0.10));
+    };
+    let mut hits = Vec::new();
+    if !style.full {
+        // An island: a flat rounded shape with a hairline border.
+        let (l, r) = (group.start, group.start + group.width);
+        fill(&rounded(l, 0.0, r, h, style.radius), rgba(style.background, style.opacity));
+        crate::gfx::border(target, brush, (l, 0.0, r, h), style.radius, rgba(style.foreground, 0.10));
     }
-    model.hits = hits;
-    model.indicator = indicator;
-    model.animating = animating;
-    model.live = live;
-    gfx.target.EndDraw(None, None)
+    let cy = h / 2.0;
+    let mut x = group.start + group.pieces.first().map_or(0.0, |p| p.edge(m));
+    for (i, piece) in group.pieces.iter().enumerate() {
+        if i > 0 {
+            x += m.gap;
+        }
+        let pw = piece.width(m);
+        match piece {
+            Piece::Workspaces { pills, focused, .. } => {
+                let radius = (m.pill_h * 0.32).round();
+                if let Some(active) = pills.iter().find(|p| p.item.active) {
+                    let to = (x + active.x, active.width);
+                    let ind = match *indicator {
+                        Some(ind) if ind.to == to => ind,
+                        Some(ind) => Indicator { from: ind.current(), to, start: Instant::now() },
+                        None => Indicator { from: to, to, start: Instant::now() },
+                    };
+                    *indicator = Some(ind);
+                    let (ix, iw) = ind.current();
+                    let accent = if *focused { style.accent } else { style.muted };
+                    fill(&rounded(ix, m.pad, ix + iw, m.pad + m.pill_h, radius), rgba(accent, 1.0));
+                }
+                for Pill { item, number, x: px, width } in pills {
+                    let px = x + px;
+                    let color = if item.active {
+                        rgba(style.background, 1.0)
+                    } else {
+                        if hovered(&Hit::Workspace(item.index)) {
+                            fill(
+                                &rounded(px, m.pad, px + width, m.pad + m.pill_h, radius),
+                                rgba(style.foreground, 0.12),
+                            );
+                        }
+                        if item.agent {
+                            rgba(style.accent, 1.0)
+                        } else if item.occupied {
+                            rgba(style.foreground, 0.9)
+                        } else {
+                            rgba(style.muted, 1.0)
+                        }
+                    };
+                    text(number, px + (width - number.width) / 2.0, color);
+                    hits.push((px, px + width, Hit::Workspace(item.index)));
+                }
+            }
+            Piece::Window { title, color, icon, icon_w } => {
+                if let (Some((_, bitmap)), true) = (&gfx.icon, *icon != 0) {
+                    let size = (16.0 * s).round();
+                    let top = ((h - size) / 2.0).round();
+                    let dest = D2D_RECT_F { left: x, top, right: x + size, bottom: top + size };
+                    target.DrawBitmap(bitmap, Some(&dest), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                }
+                text(title, x + icon_w, *color);
+            }
+            Piece::Clock { date, time } => {
+                let dot = (3.0 * s).max(2.0);
+                let sep = (9.0 * s).round();
+                text(date, x, rgba(style.foreground, 0.6));
+                hits.push((x - m.hover_pad, x + date.width + sep / 2.0, Hit::Date));
+                let mut cx = x + date.width + sep;
+                fill(&rounded(cx, cy - dot / 2.0, cx + dot, cy + dot / 2.0, dot / 2.0), rgba(style.accent, 0.9));
+                cx += dot + sep;
+                text(time, cx, rgba(style.foreground, 1.0));
+                hits.push((cx - sep / 2.0, cx + time.width + m.hover_pad, Hit::Time));
+            }
+            Piece::Chip { module, glyph, caption, text: label_text, color } => {
+                let hit_kind = Hit::Module(module.clone());
+                let clickable = match module {
+                    Module::Custom(name) => style.custom.get(name).is_some_and(|c| {
+                        [&c.on_click, &c.on_right_click, &c.on_scroll_up, &c.on_scroll_down]
+                            .iter()
+                            .any(|cmd| !cmd.is_empty())
+                    }),
+                    _ => true,
+                };
+                let (hl, hr) = (x - m.hover_pad, x + pw + m.hover_pad);
+                if clickable && hovered(&hit_kind) {
+                    highlight(hl, hr);
+                }
+                let mut cx = x;
+                if let Some(glyph) = glyph {
+                    let painter = Icon { f, target, brush, round: &gfx.round, x: cx, cy, size: m.glyph };
+                    match *glyph {
+                        Glyph::Network(st) => painter.network(&st, style.foreground),
+                        Glyph::Bluetooth(st) => painter.bluetooth(st.bluetooth, style.foreground, style.accent),
+                        Glyph::Ring(v) => {
+                            // Calm until busy: the ring turns to the accent colour above 80%.
+                            let lit = if v > 0.8 { rgba(style.accent, 1.0) } else { rgba(style.foreground, 0.85) };
+                            painter.ring(v, (2.2 * s).max(1.5), lit, rgba(style.foreground, 0.16))
+                        }
+                        Glyph::Speaker(level, muted) => {
+                            painter.speaker(level, muted, *color, rgba(style.foreground, 0.2))
+                        }
+                    }
+                    cx += m.glyph;
+                }
+                if let Some(caption) = caption {
+                    cx += m.glyph_gap;
+                    text(caption, cx, rgba(style.foreground, 0.45));
+                    cx += caption.width;
+                }
+                if let Some(l) = label_text {
+                    if cx > x {
+                        cx += m.glyph_gap;
+                    }
+                    text(l, cx, *color);
+                }
+                if clickable {
+                    hits.push((hl, hr, hit_kind));
+                }
+            }
+        }
+        x += pw;
+    }
+    hits
 }
 
-unsafe fn create_gfx(f: &Factories, style: &Style) -> windows::core::Result<Gfx> {
-    let (target, brush) = crate::gfx::render_target(f)?;
+unsafe fn create_gfx(f: &Factories, style: &Style, w: i32, h: i32) -> windows::core::Result<Gfx> {
+    let canvas = Canvas::new(f, w, h)?;
+    let brush = canvas.target().CreateSolidColorBrush(&rgba(0, 1.0), None)?;
     let round = f.d2d.CreateStrokeStyle(
         &D2D1_STROKE_STYLE_PROPERTIES {
             startCap: D2D1_CAP_STYLE_ROUND,
@@ -1054,7 +1182,7 @@ unsafe fn create_gfx(f: &Factories, style: &Style) -> windows::core::Result<Gfx>
         None,
     )?;
     Ok(Gfx {
-        target,
+        canvas,
         brush,
         regular: crate::gfx::font_format(f, &style.font, 450, style.font_px)?,
         strong: crate::gfx::font_format(f, &style.font, 650, style.font_px)?,
@@ -1062,5 +1190,81 @@ unsafe fn create_gfx(f: &Factories, style: &Style) -> windows::core::Result<Gfx>
         mono_strong: crate::gfx::font_format(f, &style.font_mono, 600, style.font_px)?,
         round,
         icon: None,
+        labels: Labels::default(),
+        painted: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(title: &str, active: usize) -> BarState {
+        let workspaces =
+            (0..5).map(|index| WsItem { index, active: index == active, occupied: index < 3, agent: index == 4 });
+        BarState { workspaces: workspaces.collect(), title: title.into(), icon: 0, focused_monitor: true }
+    }
+
+    /// Lets the workspace indicator arrive, so that frames do not depend on
+    /// the time.
+    fn settle(model: &mut Model) {
+        if let Some(indicator) = &mut model.indicator {
+            indicator.start -= SLIDE_DURATION;
+        }
+    }
+
+    /// What happens to the bar, and how.
+    type Change<'a> = (&'a str, &'a dyn Fn(&mut Model));
+
+    /// Whatever changed, repainting only that must look exactly like
+    /// repainting everything.
+    #[test]
+    fn partial_repaints_match_full_ones() {
+        crate::gfx::init();
+        let palette = crate::theme::palette_from_seed([0x8a, 0xad, 0xf4], false);
+        let mut cfg = config::Config::default().bar;
+        for (style, scale) in [(config::BarStyle::Islands, 1.0), (config::BarStyle::Full, 1.25)] {
+            cfg.style = style;
+            let rect = Rect::new(0, 0, 1908, (26.0 * scale) as i32);
+            let mut model = Model::new(rect, Style::new(&cfg, &palette, scale));
+            model.live =
+                Live { time: "21:46".into(), date: "Sun 22 Nov".into(), cpu: 7, memory: 48, ..Live::default() };
+            model.state = state("A window", 0);
+            let status = Status { internet: true, bluetooth: Some(status::Bluetooth::On), ..Status::default() };
+            let changes: [Change; 11] = [
+                ("the first frame", &|_| {}),
+                ("nothing", &|_| {}),
+                ("cpu", &|m| m.live.cpu = 100),
+                ("a wider right side", &|m| m.live.volume = Some((40, false))),
+                ("status", &|m| m.live.status = Some(status)),
+                ("title", &|m| m.state = state("Another window with a much longer title", 0)),
+                ("workspace and title", &|m| m.state = state("x", 3)),
+                ("hover", &|m| m.hover = Some(Hit::Module(Module::Cpu))),
+                ("a notice", &|m| m.notice = Some(("config reloaded".into(), Instant::now() + NOTICE_DURATION))),
+                ("no notice, no hover", &|m| (m.notice, m.hover) = (None, None)),
+                ("no title", &|m| m.state = state("", 3)),
+            ];
+            crate::gfx::with_factories(|f| unsafe {
+                for (what, change) in changes {
+                    change(&mut model);
+                    draw(f, &mut model).unwrap();
+                    settle(&mut model);
+                    let columns = draw(f, &mut model).unwrap();
+                    assert!(!model.animating);
+                    if what == "nothing" {
+                        assert_eq!(columns, None);
+                    }
+                    let partial = model.gfx.as_ref().unwrap().canvas.pixels().to_vec();
+                    let hits = std::mem::take(&mut model.hits);
+                    model.gfx.as_mut().unwrap().painted = None;
+                    assert_eq!(draw(f, &mut model).unwrap(), Some((0, rect.w)));
+                    assert!(partial == model.gfx.as_ref().unwrap().canvas.pixels(), "{style:?}: after {what}");
+                    assert!(partial.iter().any(|&b| b != 0));
+                    assert_eq!(hits, model.hits, "{style:?}: after {what}");
+                }
+            })
+            .expect("Direct2D");
+        }
+        crate::gfx::shutdown();
+    }
 }

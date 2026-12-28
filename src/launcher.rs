@@ -32,7 +32,7 @@ use crate::power::{self, PowerAction};
 use crate::theme::Palette;
 use crate::win::{self, wide};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::mem::zeroed;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -118,8 +118,10 @@ struct Gfx {
     strong: IDWriteTextFormat,
     hint: IDWriteTextFormat,
     emoji: IDWriteTextFormat,
-    /// App icons by target (None = no icon available).
+    /// App icons by target (None = still loading, or no icon available).
     icons: HashMap<String, Option<ID2D1Bitmap>>,
+    /// The pixel size app icons are loaded at.
+    icon_px: i32,
 }
 
 enum Row {
@@ -302,6 +304,79 @@ fn index_snapshot() -> (Vec<App>, bool) {
     }
 }
 
+// ----- app icons ------------------------------------------------------------
+
+/// App icons on their way. Getting one from the shell takes 5 to 50 ms, so a
+/// thread does that while the launcher is already usable.
+struct IconLoader {
+    /// (app target, pixels), first come first served.
+    wanted: VecDeque<(String, i32)>,
+    loaded: Vec<LoadedIcon>,
+    running: bool,
+}
+
+struct LoadedIcon {
+    target: String,
+    px: i32,
+    bitmap: Option<OwnedBitmap>,
+}
+
+/// An `HBITMAP`, deleted when dropped. Any thread may use it.
+struct OwnedBitmap(isize);
+
+impl Drop for OwnedBitmap {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(self.0 as _) };
+    }
+}
+
+static ICONS: Mutex<IconLoader> =
+    Mutex::new(IconLoader { wanted: VecDeque::new(), loaded: Vec::new(), running: false });
+
+fn icon_loader() -> std::sync::MutexGuard<'static, IconLoader> {
+    ICONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Asks for an app's icon; the launcher redraws when it is there.
+fn request_icon(target: &str, px: i32) {
+    let mut icons = icon_loader();
+    icons.wanted.push_back((target.to_string(), px));
+    if !icons.running {
+        icons.running = std::thread::Builder::new().name("app-icons".into()).spawn(load_icons).is_ok();
+    }
+}
+
+/// Loads the wanted icons, then ends.
+fn load_icons() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    loop {
+        let (target, px) = {
+            let mut icons = icon_loader();
+            match icons.wanted.pop_front() {
+                Some(next) => next,
+                None => {
+                    icons.running = false;
+                    return;
+                }
+            }
+        };
+        let bitmap = unsafe { app_icon(&target, px) };
+        icon_loader().loaded.push(LoadedIcon { target, px, bitmap });
+        redraw_launcher();
+    }
+}
+
+/// Extracts an app's icon from the shell at `px` pixels.
+unsafe fn app_icon(app: &str, px: i32) -> Option<OwnedBitmap> {
+    let path = wide(&format!("shell:AppsFolder\\{app}"));
+    let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
+    let size = windows::Win32::Foundation::SIZE { cx: px, cy: px };
+    let bitmap = factory.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+    Some(OwnedBitmap(bitmap.0 as isize))
+}
+
 // ----- launch history (frecency-lite) ----------------------------------------
 
 fn history_path() -> PathBuf {
@@ -451,7 +526,12 @@ fn close(restore_focus: bool) {
     // The handle comes from the atomic so the window is hidden even if the
     // state happens to be borrowed (re-entrant call).
     let hwnd = HWND_LAUNCHER.load(Ordering::Relaxed);
-    let previous = with_state(|l| l.previous_foreground).unwrap_or(0);
+    let previous = with_state(|l| {
+        // Megabytes, and quick to make again.
+        l.surface = None;
+        l.previous_foreground
+    })
+    .unwrap_or(0);
     unsafe {
         KillTimer(hwnd as HWND, CARET_TIMER);
         KillTimer(hwnd as HWND, ANIM_TIMER);
@@ -892,6 +972,7 @@ unsafe fn create_gfx(f: &Factories, style: &Style) -> windows::core::Result<Gfx>
         hint: crate::gfx::font_format(f, &style.font, 450, style.font_px * 0.95)?,
         emoji: emoji_format(f, style)?,
         icons: HashMap::new(),
+        icon_px: (32.0 * style.scale).round() as i32,
     })
 }
 
@@ -906,17 +987,6 @@ unsafe fn emoji_format(f: &Factories, style: &Style) -> windows::core::Result<ID
         }),
         FontSource::Family(family) => crate::gfx::text_format(f, family, 400, px),
     }
-}
-
-/// Extracts an app's icon from the shell at `px` pixels.
-unsafe fn app_icon(f: &Factories, target: &ID2D1DCRenderTarget, app: &str, px: i32) -> Option<ID2D1Bitmap> {
-    let path = wide(&format!("shell:AppsFolder\\{app}"));
-    let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
-    let size = windows::Win32::Foundation::SIZE { cx: px, cy: px };
-    let hbitmap = factory.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
-    let bitmap = hbitmap_bitmap(f, target, hbitmap.0 as isize);
-    windows_sys::Win32::Graphics::Gdi::DeleteObject(hbitmap.0 as _);
-    bitmap
 }
 
 /// Converts char positions in `text` to UTF-16 offsets (for DirectWrite).
@@ -970,6 +1040,13 @@ impl Launcher {
             self.gfx = Some(create_gfx(f, &style)?);
         }
         let gfx = self.gfx.as_mut().expect("just created");
+        for icon in std::mem::take(&mut icon_loader().loaded) {
+            // Not if the monitor's scale changed since it was asked for.
+            if icon.px == gfx.icon_px {
+                let bitmap = icon.bitmap.and_then(|b| hbitmap_bitmap(f, &gfx.target, b.0));
+                gfx.icons.insert(icon.target, bitmap);
+            }
+        }
         let p = &style.palette;
         let light = crate::theme::rgb_to_hsl([
             (p.background & 0xFF) as u8,
@@ -1079,8 +1156,8 @@ impl Launcher {
                 Row::App(i, matched) => {
                     let app = &self.apps[*i];
                     if !gfx.icons.contains_key(&app.target) {
-                        let icon = app_icon(f, &gfx.target, &app.target, (32.0 * s).round() as i32);
-                        gfx.icons.insert(app.target.clone(), icon);
+                        gfx.icons.insert(app.target.clone(), None);
+                        request_icon(&app.target, gfx.icon_px);
                     }
                     if let Some(Some(icon)) = gfx.icons.get(&app.target) {
                         let iy = y0 + (row_h - icon_size) / 2.0;

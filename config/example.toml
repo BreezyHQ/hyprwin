@@ -1,0 +1,178 @@
+# hyprwin example: a daily-driver setup with the Win key.
+#
+# How it differs from the defaults: `mod` is the Win key instead of Alt (and no
+# longer opens Start by itself), the Windows taskbar is hidden, focus follows the
+# mouse, and the emoji picker uses Twemoji.
+#
+# To use it, copy it to %USERPROFILE%\.config\hyprwin\hyprwin.toml and press
+# mod+shift+r to reload.
+
+[general]
+# Pixels between neighbouring windows.
+gaps_in = 4
+# Pixels between windows and the edge of the screen (and the bar).
+gaps_out = 6
+# The key that "mod" stands for in [binds]: alt, win, ctrl, shift,
+# or a combination such as "ctrl+alt". With "win", hyprwin's shortcuts win over
+# Windows' own, except Win+L, which always locks the PC.
+mod = "win"
+# The command `exec $terminal` launches.
+terminal = "wt.exe"
+# Hide the Windows taskbar while hyprwin runs. It is restored on exit.
+hide_taskbar = true
+# Focus the window under the mouse pointer (Hyprland's follow_mouse).
+focus_follows_mouse = true
+# The Win key alone never opens Start (Win+key shortcuts still work).
+start_menu = "never"
+# Win+drag moves windows (drop on a bar pill to change workspace), Win+right-drag resizes.
+mouse_drag = true
+
+[theme]
+# "wallpaper" (colours from your wallpaper), "accent" (Windows accent colour) or "manual".
+source = "wallpaper"
+# "auto" follows Windows light/dark mode; or "dark" / "light".
+mode = "auto"
+
+[decoration]
+# Colour the Windows 11 window border of the focused window.
+borders = true
+# Square window corners instead of Windows 11's rounded ones.
+square_corners = false
+active_border = "#8aadf4"
+inactive_border = "#363a4f"
+
+[bar]
+enabled = true
+# Floating islands, one per widget group.
+style = "islands"
+blur = true
+# Height in logical pixels (scaled with the monitor's DPI).
+height = 26
+font = "Goeist"
+font_mono = "Goeist Mono"
+font_size = 12
+background = "#181926"
+foreground = "#cad3f5"
+accent = "#8aadf4"
+muted = "#5b6078"
+# The bar is drawn as floating islands; this is their opacity (0.0 - 1.0).
+opacity = 1.0
+# Corner radius of the islands, in logical pixels.
+corner_radius = 8
+show_title = true
+show_clock = true
+clock_24h = true
+
+[launcher]
+# Twemoji (Discord/Twitter style) instead of Microsoft's emoji. Put the font
+# file next to the config; without it, Microsoft's emoji are used.
+emoji_font = "fonts/Twemoji.Mozilla.ttf"
+
+# Window rules. A rule matches on any combination of `exe`, `class` and
+# `title` (case-insensitive; `title` matches a substring), and can make a
+# window `float`, `ignore` it entirely, or send it to a `workspace` (1-10).
+# Use `hyprwin --list-windows` to find the exe/class/title of open windows.
+[[rules]]
+class = "#32770" # standard Windows dialog boxes
+float = true
+
+[[rules]]
+title = "Picture-in-Picture"
+float = true
+
+# Keybindings: "modifiers+key" = "dispatcher [argument]".
+# Defining a [binds] table replaces all of these defaults.
+#
+# Dispatchers:
+#   exec <command>               run a command ($terminal = general.terminal)
+#   killactive                   close the focused window
+#   togglefloating               float / tile the focused window
+#   fullscreen [0|1]             0 = cover the monitor, 1 = fill the tiling area
+#   togglesplit                  flip the split the focused window sits in
+#   movefocus <l|r|u|d>          focus the neighbour in a direction
+#   movewindow <l|r|u|d>         swap with the neighbour in a direction
+#   resizeactive <l|r|u|d>       move the nearest divider in a direction
+#   cyclenext / cycleprev        focus the next / previous window
+#   workspace <1-10|e+1|e-1>     switch workspace
+#   movetoworkspace <n>          move the focused window there and follow it
+#   movetoworkspacesilent <n>    move the focused window there, stay here
+#   reload                       reload this file
+#   exit                         quit hyprwin, restoring every window
+[binds]
+"mod+return" = "exec $terminal"
+"mod+space" = "launcher"
+"mod+q" = "killactive"
+"mod+w" = "killactive"
+# Win+V stays Windows clipboard history.
+"mod+shift+space" = "togglefloating"
+"mod+f" = "fullscreen 1"
+"mod+shift+f" = "fullscreen 0"
+"mod+t" = "togglesplit"
+"mod+shift+r" = "reload"
+"mod+shift+e" = "exit"
+
+"mod+h" = "movefocus l"
+"mod+j" = "movefocus d"
+"mod+k" = "movefocus u"
+"mod+l" = "movefocus r"
+"mod+left" = "movefocus l"
+"mod+down" = "movefocus d"
+"mod+up" = "movefocus u"
+"mod+right" = "movefocus r"
+
+"mod+shift+h" = "movewindow l"
+"mod+shift+j" = "movewindow d"
+"mod+shift+k" = "movewindow u"
+"mod+shift+l" = "movewindow r"
+"mod+shift+left" = "movewindow l"
+"mod+shift+down" = "movewindow d"
+"mod+shift+up" = "movewindow u"
+"mod+shift+right" = "movewindow r"
+
+"mod+ctrl+h" = "resizeactive l"
+"mod+ctrl+j" = "resizeactive d"
+"mod+ctrl+k" = "resizeactive u"
+"mod+ctrl+l" = "resizeactive r"
+
+"mod+period" = "workspace e+1"
+"mod+comma" = "workspace e-1"
+
+# Mouse wheel (hold mod and scroll).
+"mod+wheeldown" = "cyclenext"
+"mod+wheelup" = "cycleprev"
+"mod+shift+wheeldown" = "workspace e+1"
+"mod+shift+wheelup" = "workspace e-1"
+
+"mod+1" = "workspace 1"
+"mod+2" = "workspace 2"
+"mod+3" = "workspace 3"
+"mod+4" = "workspace 4"
+"mod+5" = "workspace 5"
+"mod+6" = "workspace 6"
+"mod+7" = "workspace 7"
+"mod+8" = "workspace 8"
+"mod+9" = "workspace 9"
+"mod+0" = "workspace 10"
+
+"mod+shift+1" = "movetoworkspace 1"
+"mod+shift+2" = "movetoworkspace 2"
+"mod+shift+3" = "movetoworkspace 3"
+"mod+shift+4" = "movetoworkspace 4"
+"mod+shift+5" = "movetoworkspace 5"
+"mod+shift+6" = "movetoworkspace 6"
+"mod+shift+7" = "movetoworkspace 7"
+"mod+shift+8" = "movetoworkspace 8"
+"mod+shift+9" = "movetoworkspace 9"
+"mod+shift+0" = "movetoworkspace 10"
+
+# Send the focused window to a workspace without following it.
+"mod+ctrl+1" = "movetoworkspacesilent 1"
+"mod+ctrl+2" = "movetoworkspacesilent 2"
+"mod+ctrl+3" = "movetoworkspacesilent 3"
+"mod+ctrl+4" = "movetoworkspacesilent 4"
+"mod+ctrl+5" = "movetoworkspacesilent 5"
+"mod+ctrl+6" = "movetoworkspacesilent 6"
+"mod+ctrl+7" = "movetoworkspacesilent 7"
+"mod+ctrl+8" = "movetoworkspacesilent 8"
+"mod+ctrl+9" = "movetoworkspacesilent 9"
+"mod+ctrl+0" = "movetoworkspacesilent 10"

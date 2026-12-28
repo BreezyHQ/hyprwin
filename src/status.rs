@@ -1,13 +1,14 @@
 //! Network and Bluetooth status, and the actions behind the bar's Wi-Fi and
 //! Bluetooth panels.
 //!
-//! A background thread asks Windows every few seconds (through the WinRT
+//! A background thread asks Windows (through the WinRT
 //! `Windows.Devices.Radios`, `Windows.Networking.Connectivity`,
 //! `Windows.Devices.WiFi` and `Windows.Devices.Enumeration` APIs) whether
 //! there is a Wi-Fi or wired connection, how strong the Wi-Fi signal is, and
-//! whether Bluetooth is on and has a device connected. Those queries can take
+//! whether Bluetooth is on and has a device connected. Those queries take
 //! tens of milliseconds, and scanning or connecting takes seconds, so none of
-//! it runs on the main thread.
+//! it runs on the main thread, and the thread sleeps until Windows reports a
+//! change ([`Events`]) rather than asking over and over.
 //!
 //! The bar reads the latest [`Status`] with [`current`] on its one-second
 //! timer. While a panel is open ([`Request::Watch`]) the thread also keeps
@@ -22,23 +23,33 @@ use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 use windows::core::HSTRING;
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
-use windows::Devices::Enumeration::DeviceInformation;
+use windows::Devices::Enumeration::{DeviceInformation, DeviceWatcher};
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
 use windows::Devices::WiFi::{
     WiFiAccessStatus, WiFiAdapter, WiFiAvailableNetwork, WiFiConnectionStatus, WiFiReconnectionKind,
 };
+use windows::Foundation::TypedEventHandler;
 use windows::Networking::Connectivity::{
     ConnectionProfile, NetworkAuthenticationType, NetworkConnectivityLevel, NetworkInformation,
+    NetworkStatusChangedEventHandler,
 };
 use windows::Security::Credentials::PasswordCredential;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows_future::{AsyncActionCompletedHandler, AsyncStatus, IAsyncAction};
 
-/// The thread wakes this often.
-const TICK: Duration = Duration::from_millis(1500);
-/// The network and Bluetooth status is refreshed every this many ticks
-/// (every tick while a panel is open).
-const POLL_TICKS: u32 = 2;
+/// How often everything is refreshed while a panel is open.
+const WATCH_INTERVAL: Duration = Duration::from_millis(1500);
+/// How often everything is refreshed otherwise, in case Windows reported a
+/// change too early or not at all...
+const IDLE_INTERVAL: Duration = Duration::from_secs(60);
+/// ...and when Windows would not report changes in the first place.
+const POLL_INTERVAL: Duration = Duration::from_secs(3);
+/// How often the Wi-Fi signal strength is read; Windows does not report it.
+const SIGNAL_INTERVAL: Duration = Duration::from_secs(5);
+/// Changes come in bursts: how long to wait after the first before looking...
+const REACT: Duration = Duration::from_millis(250);
+/// ...and after the last, to look again once things have settled.
+const SETTLE: Duration = Duration::from_secs(2);
 /// How often networks are rescanned while the Wi-Fi panel is open.
 const SCAN_INTERVAL: Duration = Duration::from_secs(12);
 /// `IanaInterfaceType` of Wi-Fi adapters (IEEE 802.11).
@@ -137,6 +148,8 @@ pub enum Request {
     CancelPassword,
     /// Something finished in the background (a scan): refresh now.
     Refresh,
+    /// Windows reported that a radio, a connection or a device changed.
+    Changed,
 }
 
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
@@ -212,6 +225,8 @@ struct Worker {
     last_scan: Option<Instant>,
     /// When Wi-Fi access was last asked for.
     access_checked: Option<Instant>,
+    /// When to look once more after the last reported change.
+    settled: Option<Instant>,
 }
 
 impl Worker {
@@ -225,35 +240,77 @@ impl Worker {
             scan: None,
             last_scan: None,
             access_checked: None,
+            settled: None,
         }
     }
 
     fn run(mut self, rx: Receiver<Request>) {
-        let mut tick = 0u32;
-        let mut status;
+        let mut events = Events::subscribe(&self.tx);
+        if let Err(e) = &events {
+            warn!("status: Windows does not report changes, polling instead: {e}");
+        }
         loop {
-            if tick.is_multiple_of(POLL_TICKS) || self.watching {
-                status = poll();
-                publish(&STATUS, status);
-                if self.watching {
-                    self.refresh_details(&status);
-                }
+            let (status, wifi) = poll(events.as_mut().ok());
+            publish(&STATUS, status);
+            if self.watching {
+                self.refresh_details(&status);
             }
-            tick = tick.wrapping_add(1);
-            let deadline = Instant::now() + TICK;
-            // Wait for the next poll, but poll right away after a request so
-            // that its effect shows quickly.
-            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            let interval = match (self.watching, &events) {
+                (true, _) => WATCH_INTERVAL,
+                (false, Ok(_)) => IDLE_INTERVAL,
+                (false, Err(_)) => POLL_INTERVAL,
+            };
+            if !self.wait(&rx, Instant::now() + interval, status, wifi) {
+                return;
+            }
+        }
+    }
+
+    /// Sleeps until it is time to refresh: at `refresh`, after a request, or
+    /// a moment after Windows reported a change. Keeps the Wi-Fi signal
+    /// strength current meanwhile. Returns false when there is nobody left to
+    /// work for.
+    fn wait(
+        &mut self,
+        rx: &Receiver<Request>,
+        refresh: Instant,
+        mut status: Status,
+        wifi: Option<ConnectionProfile>,
+    ) -> bool {
+        let mut signal = Instant::now() + SIGNAL_INTERVAL;
+        let mut react: Option<Instant> = None;
+        loop {
+            let now = Instant::now();
+            if self.settled.is_some_and(|t| now >= t) {
+                self.settled = None;
+                return true;
+            }
+            let next = [react, self.settled].into_iter().flatten().fold(refresh, Instant::min);
+            if now >= next {
+                return true;
+            }
+            if let (Some(profile), true) = (&wifi, now >= signal) {
+                status.link = Link::Wifi(signal_bars(profile));
+                publish(&STATUS, status);
+                signal = now + SIGNAL_INTERVAL;
+            }
+            let wake = if wifi.is_some() { next.min(signal) } else { next };
+            match rx.recv_timeout(wake.saturating_duration_since(now)) {
+                Ok(Request::Changed) => {
+                    react.get_or_insert_with(|| Instant::now() + REACT);
+                    self.handle(Request::Changed);
+                }
                 Ok(request) => {
                     self.handle(request);
-                    // Take whatever else queued up meanwhile, too.
+                    // Take whatever else queued up meanwhile, too, and
+                    // refresh right away, so that the effect shows quickly.
                     while let Ok(request) = rx.try_recv() {
                         self.handle(request);
                     }
-                    tick = 0;
+                    return true;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return false,
             }
         }
     }
@@ -286,6 +343,7 @@ impl Worker {
             }
             Request::CancelPassword => self.details.needs_password = None,
             Request::Refresh => {}
+            Request::Changed => self.settled = Some(Instant::now() + SETTLE),
         }
         self.publish_details();
     }
@@ -406,10 +464,72 @@ impl Worker {
     }
 }
 
-fn poll() -> Status {
+/// Tells the status thread when Windows reports that something changed.
+struct Events {
+    tx: Sender<Request>,
+    /// The radios listened to, and their event registrations.
+    radios: Vec<(Radio, i64)>,
+    /// Radios being plugged in or removed, and Bluetooth devices connecting
+    /// or disconnecting. They report for as long as they are kept.
+    _watchers: Vec<DeviceWatcher>,
+}
+
+impl Events {
+    fn subscribe(tx: &Sender<Request>) -> windows::core::Result<Events> {
+        let sender = tx.clone();
+        NetworkInformation::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new(move |_| {
+            let _ = sender.send(Request::Changed);
+            Ok(())
+        }))?;
+        let mut watchers = Vec::new();
+        for selector in [Radio::GetDeviceSelector()].into_iter().chain(connected_selectors()) {
+            let watcher = DeviceInformation::CreateWatcherAqsFilter(&selector?)?;
+            // Windows reports nothing past the initial list unless all three
+            // are handled; updates are other properties we do not show.
+            let sender = tx.clone();
+            watcher.Added(&TypedEventHandler::new(move |_, _| {
+                let _ = sender.send(Request::Changed);
+                Ok(())
+            }))?;
+            let sender = tx.clone();
+            watcher.Removed(&TypedEventHandler::new(move |_, _| {
+                let _ = sender.send(Request::Changed);
+                Ok(())
+            }))?;
+            watcher.Updated(&TypedEventHandler::new(|_, _| Ok(())))?;
+            watcher.Start()?;
+            watchers.push(watcher);
+        }
+        Ok(Events { tx: tx.clone(), radios: Vec::new(), _watchers: watchers })
+    }
+
+    /// Listens to these radios from now on, instead of the previous ones.
+    fn listen(&mut self, radios: &[Radio]) {
+        let new = radios.iter().filter_map(|radio| {
+            let tx = self.tx.clone();
+            let handler = TypedEventHandler::new(move |_, _| {
+                let _ = tx.send(Request::Changed);
+                Ok(())
+            });
+            Some((radio.clone(), radio.StateChanged(&handler).ok()?))
+        });
+        let new = new.collect();
+        for (radio, token) in std::mem::replace(&mut self.radios, new) {
+            let _ = radio.RemoveStateChanged(token);
+        }
+    }
+}
+
+/// Asks Windows for everything. Also returns the Wi-Fi connection, if any.
+fn poll(events: Option<&mut Events>) -> (Status, Option<ConnectionProfile>) {
     let mut status = Status::default();
     let radios = Radio::GetRadiosAsync().and_then(|op| op.join());
     if let Ok(radios) = radios {
+        let radios: Vec<Radio> = radios.into_iter().collect();
+        // Before reading their state, so that no change goes unnoticed.
+        if let Some(events) = events {
+            events.listen(&radios);
+        }
         for radio in radios {
             let (Ok(kind), Ok(state)) = (radio.Kind(), radio.State()) else { continue };
             let on = state == RadioState::On;
@@ -423,14 +543,16 @@ fn poll() -> Status {
     if status.bluetooth == Some(Bluetooth::On) && bluetooth_connected() {
         status.bluetooth = Some(Bluetooth::Connected);
     }
-    (status.link, status.internet) = network();
-    status
+    let (link, internet, wifi) = network();
+    (status.link, status.internet) = (link, internet);
+    (status, wifi)
 }
 
-/// The best current connection and whether anything reaches the internet.
+/// The best current connection, whether anything reaches the internet, and
+/// the Wi-Fi connection if that is the best one.
 /// A Wi-Fi connection wins over others, so that a VPN or a virtual adapter
 /// carrying the internet traffic does not hide the Wi-Fi signal.
-fn network() -> (Link, bool) {
+fn network() -> (Link, bool, Option<ConnectionProfile>) {
     let mut profiles: Vec<ConnectionProfile> = Vec::new();
     if let Ok(p) = NetworkInformation::GetInternetConnectionProfile() {
         profiles.push(p);
@@ -446,15 +568,18 @@ fn network() -> (Link, bool) {
         p.IsWlanConnectionProfile().unwrap_or(false)
             || p.NetworkAdapter().and_then(|a| a.IanaInterfaceType()).is_ok_and(|t| t == IF_TYPE_WIFI)
     };
-    let link = if let Some(wifi) = connected.iter().find(|p| is_wifi(p)) {
-        let bars = wifi.GetSignalBars().and_then(|b| b.Value()).unwrap_or(5);
-        Link::Wifi(bars.min(5))
-    } else if connected.is_empty() {
-        Link::None
-    } else {
-        Link::Wired
+    let wifi = connected.iter().find(|p| is_wifi(p)).map(|&p| p.clone());
+    let link = match &wifi {
+        Some(wifi) => Link::Wifi(signal_bars(wifi)),
+        None if connected.is_empty() => Link::None,
+        None => Link::Wired,
     };
-    (link, internet)
+    (link, internet, wifi)
+}
+
+/// Signal strength of a Wi-Fi connection, 0-5 bars.
+fn signal_bars(wifi: &ConnectionProfile) -> u8 {
+    wifi.GetSignalBars().and_then(|b| b.Value()).unwrap_or(5).min(5)
 }
 
 /// The name of the connected Wi-Fi network: its SSID or, when Windows hides

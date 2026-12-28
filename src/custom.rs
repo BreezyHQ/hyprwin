@@ -8,11 +8,12 @@
 
 use crate::config::CustomModule;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-static EPOCH: AtomicU64 = AtomicU64::new(0);
+/// Counts configurations; [`RECONFIGURED`] wakes the threads of the old one.
+static EPOCH: Mutex<u64> = Mutex::new(0);
+static RECONFIGURED: Condvar = Condvar::new();
 static OUTPUTS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 static CONFIG: Mutex<Option<BTreeMap<String, CustomModule>>> = Mutex::new(None);
 
@@ -29,25 +30,28 @@ pub fn configure(modules: &BTreeMap<String, CustomModule>) {
         }
         *config = Some(modules.clone());
     }
-    let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+    let epoch = {
+        let mut epoch = lock(&EPOCH);
+        *epoch += 1;
+        *epoch
+    };
+    RECONFIGURED.notify_all();
     lock(&OUTPUTS).get_or_insert_with(HashMap::new).clear();
     for (name, module) in modules {
         let (name, module) = (name.clone(), module.clone());
         let spawned = std::thread::Builder::new().name(format!("custom/{name}")).spawn(move || loop {
             let text = run(&module.exec);
-            if EPOCH.load(Ordering::SeqCst) != epoch {
+            if *lock(&EPOCH) != epoch {
                 return;
             }
             lock(&OUTPUTS).get_or_insert_with(HashMap::new).insert(name.clone(), text);
             if module.interval == 0 {
                 return;
             }
-            // Sleep in short steps so that a reload stops the thread soon.
-            for _ in 0..module.interval * 4 {
-                std::thread::sleep(Duration::from_millis(250));
-                if EPOCH.load(Ordering::SeqCst) != epoch {
-                    return;
-                }
+            let interval = Duration::from_secs(module.interval);
+            let waited = RECONFIGURED.wait_timeout_while(lock(&EPOCH), interval, |current| *current == epoch);
+            if *waited.unwrap_or_else(|e| e.into_inner()).0 != epoch {
+                return;
             }
         });
         if let Err(e) = spawned {

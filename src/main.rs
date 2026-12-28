@@ -209,6 +209,7 @@ fn main() {
     launcher::shutdown();
     popup::shutdown();
     bar::shutdown();
+    audio::shutdown();
     gfx::shutdown();
     info!("exited cleanly");
 }

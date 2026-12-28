@@ -17,8 +17,23 @@ All notable changes to this project are documented here. The format follows
   the user's focus. Agent workspaces are marked on the bar.
 - `hyprwin --restore` and every start also bring back windows a crash left
   off-screen.
+- `config/example.toml`: a complete config from daily use, with the Win key as
+  `mod`.
 
 ### Changed
+
+- Much lighter: with two bars, about a third of the CPU time and of the memory
+  it took before.
+  - The bar, launcher and popups are drawn in software. That is faster at these
+    sizes, and the graphics driver is no longer loaded into hyprwin.
+  - The bar keeps its text layouts, repaints only the widget groups that
+    changed, and does nothing behind a fullscreen window.
+  - Network and Bluetooth status follow Windows' change notifications instead
+    of asking every 3 seconds. The Wi-Fi signal is read every 5 seconds.
+  - The default audio device is looked up when it changes, not every 3 seconds.
+  - Custom widgets sleep until their next run.
+- The launcher loads app icons in the background, so it no longer stalls when it
+  first opens or when typing brings up new apps.
 
 - **gromak is now called hyprwin.** The config folder is copied to
   `%USERPROFILE%\.config\hyprwin` and the data in `%LOCALAPPDATA%\gromak`

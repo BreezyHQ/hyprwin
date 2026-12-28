@@ -25,7 +25,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DCRenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_DRAW_TEXT_OPTIONS_NONE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextFormat, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_WRAP,
@@ -299,7 +299,7 @@ pub struct Fonts<'a> {
 /// Drawing resources from the popup.
 pub struct Canvas<'a> {
     pub f: &'a Factories,
-    pub target: &'a ID2D1DCRenderTarget,
+    pub target: &'a ID2D1RenderTarget,
     pub brush: &'a ID2D1SolidColorBrush,
     pub round: &'a ID2D1StrokeStyle,
     pub fonts: Fonts<'a>,

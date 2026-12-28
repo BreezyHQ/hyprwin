@@ -180,8 +180,9 @@ when the launcher opens if the list is older than 30 seconds. Each entry keeps
 its display name and its parsing name, which is an AppUserModelID or a path.
 Launching runs `ShellExecuteW("shell:AppsFolder<parsing name>")`, which
 works for both desktop and Store apps. Icons are fetched lazily through
-`IShellItemImageFactory`, converted with WIC to keep their alpha channel, and
-cached per render target.
+`IShellItemImageFactory`, on a thread because that takes 5 to 50 ms each,
+converted with WIC to keep their alpha channel, and cached per render target.
+The rows show without their icons until those arrive.
 
 The panel is a layered window like the bar, but it takes keyboard focus.
 Input handlers work out an `Action` while they hold the launcher state, and
@@ -236,10 +237,21 @@ recomputed when the fingerprint changes.
 ## The bar
 
 Each monitor's bar is a layered window with per-pixel alpha
-(`WS_EX_LAYERED` + `UpdateLayeredWindow`). There is no `WM_PAINT`. A frame is
-drawn with Direct2D, through a DC render target bound to a 32-bit DIB, and
-DirectWrite. The frame is then pushed to the screen in one call. Fully
-transparent pixels are click-through, so only the islands receive mouse input.
+(`WS_EX_LAYERED` + `UpdateLayeredWindowIndirect`). There is no `WM_PAINT`. A
+frame is drawn with Direct2D and DirectWrite on a `Canvas` (`src/gfx.rs`): a
+WIC bitmap that keeps its pixels between frames, and a 32-bit DIB that Windows
+reads them from. Fully transparent pixels are click-through, so only the
+islands receive mouse input.
+
+Everything is drawn in software. The surfaces are small and have to end up in
+system memory anyway, so drawing them on the GPU is slower (every frame has to
+be copied back) and loads the graphics driver, which takes tens of megabytes.
+
+A frame first measures every widget into a `Piece`. Text layouts are kept from
+the previous frame (`gfx::Labels`), so this is nearly free, and pieces that
+compare equal look the same. Only the groups whose pieces changed are painted,
+copied and pushed to the screen; usually that is the right one, once a second,
+or nothing at all.
 App icons are converted from `HICON` through WIC to keep their alpha channel.
 Which widgets the bar shows, and where, comes from `modules_left`,
 `modules_center` and `modules_right`. Each frame measures the widgets of the
@@ -248,11 +260,13 @@ room left between them. On a one-second timer each bar gathers the live data
 its widgets show (time, network status, CPU and memory, volume, custom
 outputs) and redraws only if that changed. CPU and memory are sampled on the
 main thread (`GetSystemTimes`, `GlobalMemoryStatusEx`, cached for a second),
-volume comes from Core Audio, and each `custom/*` widget runs its command on
+volume comes from Core Audio (the default device is looked up again when
+Windows reports that it changed), and each `custom/*` widget runs its command on
 its own thread, which stops when a reload changes the widgets.
 
-The bar redraws only when its state changes, the hover changes, a notice
-expires, the live data changes.
+The bar redraws only when its state, the hover or the live data changes, or a
+notice expires. Behind a fullscreen window it stops its timer and draws
+nothing.
 
 Text uses the built-in Goeist fonts unless the config names other ones.
 They are embedded with `include_bytes!` and loaded through DirectWrite's
@@ -260,12 +274,15 @@ in-memory font loader into private font collections, so they are never
 installed system-wide.
 
 That status comes from `src/status.rs`. A background thread asks the WinRT
-APIs every 3 seconds: `Windows.Devices.Radios` for whether Wi-Fi and Bluetooth
+APIs: `Windows.Devices.Radios` for whether Wi-Fi and Bluetooth
 are on, `Windows.Networking.Connectivity` for the connection type, internet
 access and Wi-Fi signal bars, and `Windows.Devices.Enumeration` for connected
-Bluetooth devices (classic and Low Energy). A poll takes about 25 ms, which is
-why it never runs on the main thread. The thread only starts when a bar shows
-one of the icons. Each bar compares the latest result with what it last drew
+Bluetooth devices (classic and Low Energy). That takes about 20 ms, so it never
+runs on the main thread, and it is only done when Windows reports a change
+(`NetworkStatusChanged`, `Radio.StateChanged`, and `DeviceWatcher`s for radios
+and connected Bluetooth devices), plus once a minute in case a report got
+lost. Windows does not report signal strength, so that alone is read every 5
+seconds. The thread only starts when a bar shows one of the icons. Each bar compares the latest result with what it last drew
 on its one-second clock timer. The icons (`src/icons.rs`) are Direct2D paths rather
 than font glyphs, so they look the same with any bar font.
 
