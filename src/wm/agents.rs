@@ -1,11 +1,11 @@
-//! Agent workspaces: workspaces handed to AI agents through `gromak mcp`.
+//! Agent workspaces: workspaces handed to AI agents through `hyprwin mcp`.
 //!
 //! An agent workspace behaves like any other while it is shown. While it is
 //! not, its windows are *parked*: moved just past the right edge of the
 //! desktop instead of hidden. Hidden windows are invisible to UI
 //! Automation, so an agent could not drive them; parked windows keep
 //! running, painting and answering accessibility queries, while staying out
-//! of the user's sight. gromak never follows focus to a parked window: if
+//! of the user's sight. hyprwin never follows focus to a parked window: if
 //! an agent's app grabs the foreground, focus goes straight back to the
 //! user's window.
 
@@ -115,7 +115,7 @@ impl Wm {
     }
 
     /// Puts an agent workspace's windows back on its monitor (it is being
-    /// shown, or gromak is exiting).
+    /// shown, or hyprwin is exiting).
     pub(super) fn unpark_ws(&self, ws: usize) {
         let mi = (ws / WORKSPACES).min(self.monitors.len().saturating_sub(1));
         let Some(area) = self.monitors.get(mi).map(|_| self.tiling_area(mi)) else { return };
@@ -233,7 +233,7 @@ impl Wm {
         let digits = text.strip_prefix("w-").unwrap_or(text);
         let h: Hwnd = digits.parse().map_err(|_| format!("bad window id \"{text}\""))?;
         if !self.windows.contains_key(&h) {
-            return Err(format!("window {text} is not managed by gromak"));
+            return Err(format!("window {text} is not managed by hyprwin"));
         }
         Ok(h)
     }
@@ -254,7 +254,7 @@ impl Wm {
 
     // ----- requests ------------------------------------------------------------
 
-    /// Handles one request from `gromak mcp` (see [`crate::agent`]).
+    /// Handles one request from `hyprwin mcp` (see [`crate::agent`]).
     pub fn on_agent(&mut self, request: &Value) -> Value {
         let result = match request["op"].as_str().unwrap_or("") {
             "monitors" => Ok(self.op_monitors()),
@@ -438,7 +438,7 @@ fn quote_arg(arg: &str) -> String {
 }
 
 /// Moves windows left off-screen (by a crash while they were parked) back
-/// onto the primary monitor. Run at startup and by `gromak --restore`.
+/// onto the primary monitor. Run at startup and by `hyprwin --restore`.
 pub fn rescue_offscreen() -> usize {
     let monitors = win::monitors();
     let Some(primary) = monitors.iter().find(|m| m.rect.x == 0 && m.rect.y == 0).or(monitors.first()) else {

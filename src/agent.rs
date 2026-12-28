@@ -1,8 +1,8 @@
 //! The bridge between AI agents and the running window manager.
 //!
-//! `gromak mcp` (see [`crate::mcp`]) is started by an agent's MCP client and
-//! talks to the running gromak through a local named pipe,
-//! `\\.\pipe\gromak-<session>`. Each connection carries one JSON request line
+//! `hyprwin mcp` (see [`crate::mcp`]) is started by an agent's MCP client and
+//! talks to the running hyprwin through a local named pipe,
+//! `\\.\pipe\hyprwin-<session>`. Each connection carries one JSON request line
 //! and gets one JSON reply line. Remote clients are rejected, and the pipe's
 //! default security only lets the same user (and administrators) write to
 //! it, so this is no more power than any program of the user already has.
@@ -35,14 +35,14 @@ pub struct Call {
     pub reply: Sender<Value>,
 }
 
-/// The pipe's name: one per Windows session, so other users' gromaks on
+/// The pipe's name: one per Windows session, so other users' hyprwins on
 /// the same machine do not collide.
 pub fn pipe_name() -> String {
     use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     let mut session = 0u32;
     unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) };
-    format!(r"\\.\pipe\gromak-{session}")
+    format!(r"\\.\pipe\hyprwin-{session}")
 }
 
 pub fn error(message: impl Into<String>) -> Value {
@@ -156,9 +156,9 @@ fn on_main(request: Value) -> Value {
     if !crate::post_to_ctrl_checked(crate::WM_APP_AGENT, 0, call) {
         // Not posted: take the box back so it is freed.
         drop(unsafe { Box::from_raw(call as *mut Call) });
-        return error("gromak is not ready");
+        return error("hyprwin is not ready");
     }
-    rx.recv_timeout(MAIN_TIMEOUT).unwrap_or_else(|_| error("gromak did not answer in time"))
+    rx.recv_timeout(MAIN_TIMEOUT).unwrap_or_else(|_| error("hyprwin did not answer in time"))
 }
 
 fn handle_request(request: Value) -> Value {
@@ -218,22 +218,22 @@ fn handle_request(request: Value) -> Value {
     if new_windows.is_empty() {
         reply["note"] = json!(
             "No window appeared on the workspace yet. The app may still be starting, or it opened its window \
-             somewhere gromak does not manage; check gromak_windows again in a moment."
+             somewhere hyprwin does not manage; check hyprwin_windows again in a moment."
         );
     }
     reply
 }
 
-/// Sends one request to the running gromak (used by `gromak mcp`).
+/// Sends one request to the running hyprwin (used by `hyprwin mcp`).
 pub fn request(request: &Value) -> Result<Value, String> {
     let name = pipe_name();
     let mut pipe = open_pipe(&name)?;
     let mut line = request.to_string();
     line.push('\n');
-    pipe.write_all(line.as_bytes()).map_err(|e| format!("writing to gromak: {e}"))?;
+    pipe.write_all(line.as_bytes()).map_err(|e| format!("writing to hyprwin: {e}"))?;
     // The reply is one line; stop there rather than waiting for the end.
-    let text = read_line(&mut pipe).ok_or("gromak closed the connection without replying")?;
-    serde_json::from_str(text.trim()).map_err(|e| format!("bad reply from gromak: {e}"))
+    let text = read_line(&mut pipe).ok_or("hyprwin closed the connection without replying")?;
+    serde_json::from_str(text.trim()).map_err(|e| format!("bad reply from hyprwin: {e}"))
 }
 
 fn open_pipe(name: &str) -> Result<std::fs::File, String> {
@@ -247,9 +247,9 @@ fn open_pipe(name: &str) -> Result<std::fs::File, String> {
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err("gromak is not running (start gromak first)".into())
+                return Err("hyprwin is not running (start hyprwin first)".into())
             }
-            Err(e) => return Err(format!("connecting to gromak: {e}")),
+            Err(e) => return Err(format!("connecting to hyprwin: {e}")),
         }
     }
 }

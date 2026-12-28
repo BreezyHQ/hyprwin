@@ -1,8 +1,8 @@
-# gromak — a minimal tiling window manager for Windows
+# hyprwin — a minimal tiling window manager for Windows
 #
-# This file lives at %USERPROFILE%\.config\gromak\gromak.toml and is created
+# This file lives at %USERPROFILE%\.config\hyprwin\hyprwin.toml and is created
 # with these defaults on first launch. Press mod+shift+r to reload it.
-# Run `gromak --default-config` to print the pristine defaults again.
+# Run `hyprwin --default-config` to print the pristine defaults again.
 
 [general]
 # Pixels between neighbouring windows.
@@ -15,7 +15,7 @@ gaps_out = 6
 mod = "alt"
 # The command `exec $terminal` launches.
 terminal = "wt.exe"
-# Hide the Windows taskbar while gromak runs. It is restored on exit.
+# Hide the Windows taskbar while hyprwin runs. It is restored on exit.
 hide_taskbar = false
 # Focus the window under the mouse pointer, like Hyprland's follow_mouse.
 # The pointer also jumps to windows you focus with the keyboard.
@@ -30,10 +30,10 @@ start_menu = "tap"
 # resize it.
 mouse_drag = true
 # Turn off Windows' own snapping (dragging a window to a screen edge, the Snap
-# Layouts flyout, Snap Assist) while gromak runs, so it cannot resize windows
-# behind the tiler's back. Your previous setting comes back when gromak exits.
+# Layouts flyout, Snap Assist) while hyprwin runs, so it cannot resize windows
+# behind the tiler's back. Your previous setting comes back when hyprwin exits.
 disable_snap = true
-# Windows' shadows under windows. gromak turns them off while it runs for a
+# Windows' shadows under windows. hyprwin turns them off while it runs for a
 # flat look ("Show shadows under windows" in Performance Options) and puts
 # your setting back when it exits.
 window_shadows = false
@@ -142,7 +142,7 @@ gif_style = "orc"
 # Window rules. A rule matches on any combination of `exe`, `class` and
 # `title` (case-insensitive; `title` matches a substring), and can make a
 # window `float`, `ignore` it entirely, or send it to a `workspace` (1-10).
-# Use `gromak --list-windows` to find the exe/class/title of open windows.
+# Use `hyprwin --list-windows` to find the exe/class/title of open windows.
 
 [[rules]]
 class = "#32770" # standard Windows dialog boxes
@@ -173,7 +173,7 @@ float = true
 #   movetoworkspace <n>          move the focused window there and follow it
 #   movetoworkspacesilent <n>    move the focused window there, stay here
 #   reload                       reload this file
-#   exit                         quit gromak, restoring every window
+#   exit                         quit hyprwin, restoring every window
 [binds]
 "mod+return" = "exec $terminal"
 "mod+space" = "launcher"

@@ -35,5 +35,5 @@ jobs:
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
-          name: gromak-${{ github.sha }}
-          path: target/release/gromak.exe
+          name: hyprwin-${{ github.sha }}
+          path: target/release/hyprwin.exe

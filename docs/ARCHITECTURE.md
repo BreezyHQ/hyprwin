@@ -1,11 +1,11 @@
 # Architecture
 
-gromak is a single-threaded Win32 program. It does not inject code into other
+hyprwin is a single-threaded Win32 program. It does not inject code into other
 processes. It watches the system through WinEvent hooks and moves windows with
 ordinary `SetWindowPos` / `ShowWindow` calls.
 
 ```
-                ┌────────────────────────── gromak.exe (one thread) ──────────────────────────┐
+                ┌────────────────────────── hyprwin.exe (one thread) ──────────────────────────┐
  WinEvent hooks │  win_event_proc ──PostMessage(WM_APP_EVENT)──┐                                │
  (out of        │                                              ▼                                │
   context)      │  RegisterHotKey ──────── WM_HOTKEY ────► control window ──► message loop ──► Wm │
@@ -38,8 +38,8 @@ ordinary `SetWindowPos` / `ShowWindow` calls.
 | `src/sys.rs` | CPU and memory usage sampling and history. |
 | `src/audio.rs` | Default speaker volume and mute through Core Audio. |
 | `src/custom.rs` | `custom/*` widgets: run their commands on background threads and keep the output. |
-| `src/agent.rs` | The local named pipe between `gromak mcp` and the running gromak; hands requests to the main thread. |
-| `src/mcp.rs` | `gromak mcp`: the MCP server (JSON-RPC over stdio) for AI agents. |
+| `src/agent.rs` | The local named pipe between `hyprwin mcp` and the running hyprwin; hands requests to the main thread. |
+| `src/mcp.rs` | `hyprwin mcp`: the MCP server (JSON-RPC over stdio) for AI agents. |
 | `src/wm/agents.rs` | Agent workspaces: monitor names, claiming, launching, parking windows off-screen, focus guarding. |
 | `src/theme.rs` | Derives colour palettes from the wallpaper or accent colour, and detects changes. |
 | `src/win.rs` | Thin wrappers over the Win32 / DWM APIs, plus the "is this a normal app window?" heuristic. |
@@ -70,30 +70,30 @@ follow their monitor (matched by handle, then by position). The workspaces
 of a vanished monitor merge into the same-numbered workspaces of the first
 monitor. A visibility sync then shows the windows of every shown workspace.
 
-Windows on a workspace that no monitor shows are hidden with `SW_HIDE`. gromak prefers this
+Windows on a workspace that no monitor shows are hidden with `SW_HIDE`. hyprwin prefers this
 over cloaking or minimizing because it is reliable across apps and keeps those
 windows out of Alt+Tab.
 
-Hiding windows is risky: if gromak died, they would be invisible. So:
+Hiding windows is risky: if hyprwin died, they would be invisible. So:
 
-1. Every window gromak hides is recorded in `%LOCALAPPDATA%\gromak\hidden.txt`
+1. Every window hyprwin hides is recorded in `%LOCALAPPDATA%\hyprwin\hidden.txt`
    (handle plus window class), flushed after each handled message.
 2. On a normal exit, Ctrl+C, logoff, or shutdown, every recorded window is shown again.
-3. On startup, and with `gromak --restore`, windows still listed in the file
+3. On startup, and with `hyprwin --restore`, windows still listed in the file
    are shown again. A window is only shown if its handle still exists and its
    class matches, so a recycled handle is never touched.
 
 Windows Snap (`snap.rs`) gets the same treatment. So do window shadows (`SPI_SETDROPSHADOW`): both are
 system-wide on/off settings handled by the same `snap::Setting` code. `SPI_SETWINARRANGEMENT` is
-system-wide and persistent, so before turning it off gromak writes the
-original value to `%LOCALAPPDATA%\gromak\snap.txt`. Exit, logoff and
+system-wide and persistent, so before turning it off hyprwin writes the
+original value to `%LOCALAPPDATA%\hyprwin\snap.txt`. Exit, logoff and
 `--restore` put it back from that file and delete it. A start that finds the
 file left by a crash keeps the recorded value instead of the current
 (already off) one.
 
 Show and hide are synchronous, except for hung windows, so that
 `IsWindowVisible` is accurate when the queued SHOW/HIDE events are processed.
-That lets the event handlers tell gromak's own visibility changes apart from
+That lets the event handlers tell hyprwin's own visibility changes apart from
 an app hiding or re-showing itself.
 
 ## Layout
@@ -127,7 +127,7 @@ that have a caption or a sizing frame and a title. It rejects tool windows,
 no-activate windows, and known shell classes (taskbar, desktop, Start menu, and
 so on). On top of that:
 
-- Windows of elevated processes are ignored unless gromak is elevated. UIPI
+- Windows of elevated processes are ignored unless hyprwin is elevated. UIPI
   would block moving them anyway.
 - Windows with an owner, or that cannot be resized, float.
 - User rules can float a window, ignore it, or assign its workspace.
@@ -149,7 +149,7 @@ Bindings take one of two routes:
   and swallows both the key-down and the matching key-up. Win+L cannot be
   intercepted, because the secure desktop handles it.
 
-When a binding includes Alt or Win, gromak sends an unassigned virtual key
+When a binding includes Alt or Win, hyprwin sends an unassigned virtual key
 (`0xE8`) right after it fires. Otherwise, releasing the modifier would look
 like a lone Alt or Win press to the focused app, which then opens its menu bar
 or the Start menu.
@@ -218,7 +218,7 @@ indicator and the launcher animate their own layered windows the same way.
 ## Theming
 
 `src/theme.rs` turns the wallpaper into a palette. WIC decodes the image and
-downsamples it to about 96 px. If the configured file can't be read, gromak
+downsamples it to about 96 px. If the configured file can't be read, hyprwin
 uses Windows' `TranscodedWallpaper` copy, then the solid desktop colour.
 Pixels are binned by hue and weighted by chroma squared, so vivid colours
 dominate and grey, near-black and near-white pixels are ignored. The
@@ -285,10 +285,10 @@ so the Bluetooth panel lists devices but leaves connecting to Settings.
 
 ## Agent workspaces and MCP
 
-`gromak mcp` is a separate, short-lived process started by an agent's MCP
+`hyprwin mcp` is a separate, short-lived process started by an agent's MCP
 client. It speaks newline-delimited JSON-RPC (MCP) on stdio and forwards each
-tool call as one JSON line over `\.\pipe\gromak-<session>` to the running
-gromak (`src/agent.rs`). The pipe thread hands requests to the main thread
+tool call as one JSON line over `\\.\pipe\hyprwin-<session>` to the running
+hyprwin (`src/agent.rs`). The pipe thread hands requests to the main thread
 with `WM_APP_AGENT`, so `Wm` still only runs on one thread. A launch waits for
 the new app's windows on the pipe thread, polling the main thread, so the
 window manager is never blocked.
@@ -297,24 +297,24 @@ Agent workspaces (`src/wm/agents.rs`) differ from others in one way: while no
 monitor shows one, its windows are *parked*, moved just past the right edge
 of the desktop with their tiled sizes, instead of hidden with `SW_HIDE`.
 Hidden windows disappear from UI Automation, so agent-desktop could not drive
-them; parked windows keep painting and answering. Everywhere gromak would
+them; parked windows keep painting and answering. Everywhere hyprwin would
 hide a window of a workspace that is not shown, `conceal` parks it instead
 when the workspace belongs to an agent, and switching to the workspace
 unparks it.
 
-Windows reach an agent workspace by launch: `gromak_launch` starts the
+Windows reach an agent workspace by launch: `hyprwin_launch` starts the
 program with `ShellExecuteEx` and records its process id and executable name
 for 20 seconds. New windows of that process or program go to the agent, and
 so do dialogs owned by agent windows. Store apps start through a stub whose
 window belongs to `ApplicationFrameHost.exe`, so if the launch has not shown a
 window of its own within 5 seconds, the next new window is taken as its own.
 
-gromak never follows focus to a parked window. `guard_focus` runs on every
+hyprwin never follows focus to a parked window. `guard_focus` runs on every
 foreground event (looking at the real foreground window, since Store apps
 report a child window) and on the 5-second theme timer. If a parked window
 has the foreground, focus goes back to the user's window.
 
 Parked windows are visible, so they are not in `hidden.txt`. On exit they are
 put back on their monitor. After a crash, the next start (and
-`gromak --restore`) moves any manageable window lying entirely off every
+`hyprwin --restore`) moves any manageable window lying entirely off every
 monitor back onto the primary monitor (`rescue_offscreen`).

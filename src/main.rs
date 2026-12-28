@@ -1,4 +1,4 @@
-//! gromak — a minimal, keyboard-driven tiling window manager for Windows.
+//! hyprwin — a minimal, keyboard-driven tiling window manager for Windows.
 //!
 //! The window manager runs on the main thread: a hidden control window
 //! receives global hotkeys, WinEvent hooks and the keyboard hook thread post
@@ -111,22 +111,22 @@ pub fn post_to_ctrl_checked(msg: u32, wparam: usize, lparam: isize) -> bool {
 }
 
 const USAGE: &str = "\
-gromak - a minimal tiling window manager for Windows
+hyprwin - a minimal tiling window manager for Windows
 
 USAGE:
-    gromak                  start the window manager
-    gromak --list-windows   print exe, class and title of tileable windows
-    gromak --check-config   validate the config file
-    gromak --config-path    print where the config file lives
-    gromak --default-config print the default config
-    gromak --quit           ask the running gromak to exit cleanly
-    gromak mcp              serve the MCP tools that give AI agents a workspace
+    hyprwin                  start the window manager
+    hyprwin --list-windows   print exe, class and title of tileable windows
+    hyprwin --check-config   validate the config file
+    hyprwin --config-path    print where the config file lives
+    hyprwin --default-config print the default config
+    hyprwin --quit           ask the running hyprwin to exit cleanly
+    hyprwin mcp              serve the MCP tools that give AI agents a workspace
                             (stdio; add it to your agent's MCP servers)
-    gromak --restore        undo what a crashed session left behind
+    hyprwin --restore        undo what a crashed session left behind
                             (hidden windows, Windows Snap turned off);
-                            refuses while gromak runs (add --force)
-    gromak --version        print the version
-    gromak --help           print this help
+                            refuses while hyprwin runs (add --force)
+    hyprwin --version        print the version
+    hyprwin --help           print this help
 ";
 
 fn main() {
@@ -145,13 +145,14 @@ fn main() {
     // Check for a running instance before opening (and truncating) the log,
     // so a second launch does not wipe the running instance's log.
     if !acquire_single_instance() {
-        error!("gromak is already running");
+        error!("hyprwin (or gromak, its previous name) is already running");
         return;
     }
-    log::init(&log::data_dir().join("gromak.log"));
+    log::migrate_legacy_data();
+    log::init(&log::data_dir().join("hyprwin.log"));
     std::panic::set_hook(Box::new(|info| error!("{info}")));
     win::set_dpi_awareness();
-    info!("gromak {} starting", env!("CARGO_PKG_VERSION"));
+    info!("hyprwin {} starting", env!("CARGO_PKG_VERSION"));
 
     let restored = wm::recover_hidden();
     if restored > 0 {
@@ -215,7 +216,7 @@ fn main() {
 fn run_cli(args: &[String]) -> i32 {
     match args[0].as_str() {
         "-h" | "--help" => print!("{USAGE}"),
-        "-V" | "--version" => println!("gromak {}", env!("CARGO_PKG_VERSION")),
+        "-V" | "--version" => println!("hyprwin {}", env!("CARGO_PKG_VERSION")),
         "--default-config" => print!("{}", config::DEFAULT_CONFIG),
         "--config-path" => println!("{}", config::config_path().display()),
         "--check-config" => match config::load() {
@@ -235,12 +236,13 @@ fn run_cli(args: &[String]) -> i32 {
         }
         "--quit" => return quit_running(),
         "--restore" => {
-            // While gromak runs, its windows on other workspaces are hidden on
+            // While hyprwin runs, its windows on other workspaces are hidden on
             // purpose; showing them behind its back would scramble its state.
             if !acquire_single_instance() && args.get(1).map(String::as_str) != Some("--force") {
-                eprintln!("gromak is running; exit it first (or pass --restore --force)");
+                eprintln!("hyprwin is running; exit it first (or pass --restore --force)");
                 return 1;
             }
+            log::migrate_legacy_data();
             println!("restored {} window(s)", wm::recover_hidden() + wm::rescue_offscreen());
             snap::restore_all();
         }
@@ -252,33 +254,37 @@ fn run_cli(args: &[String]) -> i32 {
     0
 }
 
-/// `gromak --quit`: asks the running instance to exit the way `exit` does
+/// `hyprwin --quit`: asks the running instance to exit the way `exit` does
 /// (restoring windows and settings) and waits for it. Used by the installer
-/// before upgrading or uninstalling.
+/// before upgrading or uninstalling. Also stops a running gromak, hyprwin's
+/// previous name, which answers the same message.
 fn quit_running() -> i32 {
-    let class = win::wide("gromak_ctrl");
-    let ctrl = unsafe { FindWindowW(class.as_ptr(), null()) };
+    let find = |class: &str| unsafe { FindWindowW(win::wide(class).as_ptr(), null()) };
+    let mut ctrl = find("hyprwin_ctrl");
     if ctrl.is_null() {
-        println!("gromak is not running");
+        ctrl = find("gromak_ctrl");
+    }
+    if ctrl.is_null() {
+        println!("hyprwin is not running");
         return 0;
     }
     if unsafe { PostMessageW(ctrl, WM_APP_QUIT, 0, 0) } == 0 {
-        // UIPI: an elevated gromak ignores messages from an unelevated one.
-        eprintln!("could not reach gromak (is it running as administrator?)");
+        // UIPI: an elevated hyprwin ignores messages from an unelevated one.
+        eprintln!("could not reach hyprwin (is it running as administrator?)");
         return 1;
     }
     for _ in 0..100 {
         if unsafe { IsWindow(ctrl) } == 0 {
-            println!("gromak exited");
+            println!("hyprwin exited");
             return 0;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    eprintln!("gromak did not exit within 10 seconds");
+    eprintln!("hyprwin did not exit within 10 seconds");
     1
 }
 
-/// Release builds are GUI programs, so starting gromak from the Start menu
+/// Release builds are GUI programs, so starting hyprwin from the Start menu
 /// or at sign-in never flashes a console; they simply have none (0 below).
 /// Debug builds are console programs: started from Explorer, Windows creates
 /// a console just for us (1), so release it; started from a terminal, keep
@@ -299,14 +305,18 @@ fn attach_parent_console() {
     }
 }
 
-/// Returns false if another gromak instance owns the mutex.
+/// Returns false if another instance owns the mutex. gromak's mutex is taken
+/// too: two window managers would fight over the same windows, so hyprwin and
+/// an installation under the previous name keep each other out.
 fn acquire_single_instance() -> bool {
-    let name = win::wide("Local\\gromak-window-manager");
-    unsafe {
-        let mutex = CreateMutexW(null(), 1, name.as_ptr());
-        // The handle is intentionally leaked: it must live as long as we do.
-        !mutex.is_null() && GetLastError() != ERROR_ALREADY_EXISTS
-    }
+    ["Local\\hyprwin-window-manager", "Local\\gromak-window-manager"].iter().all(|name| {
+        let name = win::wide(name);
+        unsafe {
+            let mutex = CreateMutexW(null(), 1, name.as_ptr());
+            // The handle is intentionally leaked: it must live as long as we do.
+            !mutex.is_null() && GetLastError() != ERROR_ALREADY_EXISTS
+        }
+    })
 }
 
 unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -366,7 +376,7 @@ fn is_color_set_change(lp: LPARAM) -> bool {
 /// An invisible top-level window: the target for hotkeys and posted
 /// messages, and a receiver for display-change broadcasts.
 fn create_ctrl_window() -> isize {
-    let class = win::wide("gromak_ctrl");
+    let class = win::wide("hyprwin_ctrl");
     unsafe {
         let mut wc: WNDCLASSW = std::mem::zeroed();
         wc.lpfnWndProc = Some(ctrl_proc);

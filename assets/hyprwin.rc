@@ -1,0 +1,31 @@
+// Icon and version information for hyprwin.exe (compiled by build.rs).
+// HYPRWIN_VERSION_NUM and HYPRWIN_VERSION_STR come from Cargo.toml.
+#include <winver.h>
+
+1 ICON "hyprwin.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     HYPRWIN_VERSION_NUM
+PRODUCTVERSION  HYPRWIN_VERSION_NUM
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "hyprwin"
+            VALUE "FileDescription",  "hyprwin tiling window manager"
+            VALUE "FileVersion",      HYPRWIN_VERSION_STR
+            VALUE "InternalName",     "hyprwin"
+            VALUE "LegalCopyright",   "MIT License"
+            VALUE "OriginalFilename", "hyprwin.exe"
+            VALUE "ProductName",      "hyprwin"
+            VALUE "ProductVersion",   HYPRWIN_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
