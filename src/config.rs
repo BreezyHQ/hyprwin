@@ -57,7 +57,7 @@ pub enum StartMenu {
     Never,
 }
 
-/// Where gromak's colours come from.
+/// Where hyprwin's colours come from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeSource {
@@ -104,10 +104,10 @@ pub struct General {
     /// mod+left-drag moves windows, mod+right-drag resizes them.
     pub mouse_drag: bool,
     /// Turn Windows' own snapping (edge snap, Snap Layouts, Snap Assist) off
-    /// while gromak runs.
+    /// while hyprwin runs.
     pub disable_snap: bool,
     /// Windows' shadows under windows ("Show shadows under windows"). Off
-    /// while gromak runs unless this is set.
+    /// while hyprwin runs unless this is set.
     pub window_shadows: bool,
 }
 
@@ -487,18 +487,18 @@ impl Rule {
     }
 }
 
-/// `%USERPROFILE%\.config\gromak\gromak.toml`
+/// `%USERPROFILE%\.config\hyprwin\hyprwin.toml`
 pub fn config_path() -> PathBuf {
     let home = std::env::var_os("USERPROFILE").unwrap_or_else(|| ".".into());
-    PathBuf::from(home).join(".config").join("gromak").join("gromak.toml")
+    PathBuf::from(home).join(".config").join("hyprwin").join("hyprwin.toml")
 }
 
-/// gromak used to be called tessera: carry an existing
-/// `~/.config/tessera/` folder (config, fonts, ...) over once.
+/// Carries the config folder (config, fonts, ...) of the newest previous name
+/// in [`crate::log::FORMER_NAMES`] over once. The old folder is left alone.
 fn migrate_legacy_config(path: &std::path::Path) {
-    let (Some(dir), Some(home)) = (path.parent(), std::env::var_os("USERPROFILE")) else { return };
-    let legacy = PathBuf::from(home).join(".config").join(concat!("tes", "sera"));
-    if path.exists() || !legacy.is_dir() {
+    let Some(dir) = path.parent() else { return };
+    let Some(root) = dir.parent() else { return };
+    if path.exists() {
         return;
     }
     fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
@@ -514,11 +514,16 @@ fn migrate_legacy_config(path: &std::path::Path) {
         }
         Ok(())
     }
-    if copy_dir(&legacy, dir).is_ok() {
-        let old_file = dir.join(concat!("tes", "sera.toml"));
-        if old_file.exists() {
-            let _ = std::fs::rename(old_file, path);
+    for name in crate::log::FORMER_NAMES {
+        let legacy = root.join(name);
+        let file = format!("{name}.toml");
+        if !legacy.join(&file).is_file() {
+            continue;
         }
+        if copy_dir(&legacy, dir).is_ok() {
+            let _ = std::fs::rename(dir.join(file), path);
+        }
+        return;
     }
 }
 
@@ -795,6 +800,28 @@ pub fn parse_command(s: &str) -> Result<Command, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carries_the_config_over_from_a_former_name() {
+        let root = std::env::temp_dir().join(format!("hyprwin-config-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("gromak/fonts")).unwrap();
+        std::fs::write(root.join("gromak/gromak.toml"), "[general]\ngaps_in = 9\n").unwrap();
+        std::fs::write(root.join("gromak/fonts/a.ttf"), "font").unwrap();
+        let path = root.join("hyprwin/hyprwin.toml");
+
+        migrate_legacy_config(&path);
+        assert_eq!(parse(&std::fs::read_to_string(&path).unwrap()).unwrap().general.gaps_in, 9);
+        assert!(root.join("hyprwin/fonts/a.ttf").is_file());
+        assert!(!root.join("hyprwin/gromak.toml").exists());
+        assert!(root.join("gromak/gromak.toml").is_file(), "the old config stays");
+
+        // Only once: a later start must not overwrite the new config.
+        std::fs::write(&path, "[general]\ngaps_in = 2\n").unwrap();
+        migrate_legacy_config(&path);
+        assert_eq!(parse(&std::fs::read_to_string(&path).unwrap()).unwrap().general.gaps_in, 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn default_file_matches_built_in_defaults() {

@@ -1,4 +1,4 @@
-# Draws gromak's icon (a dwindle layout of tiles) and writes assets/gromak.ico
+# Draws hyprwin's icon (a dwindle layout of tiles) and writes assets/hyprwin.ico
 # with PNG-compressed images at every size Windows asks for.
 #   powershell -NoProfile -File assets/make-icon.ps1
 Add-Type -AssemblyName System.Drawing
@@ -49,7 +49,7 @@ function Draw([int]$s) {
     $g.Dispose()
     $ms = New-Object System.IO.MemoryStream
     $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-    if ($s -eq 256) { $bmp.Save((Join-Path $PSScriptRoot 'gromak.png'), [System.Drawing.Imaging.ImageFormat]::Png) }
+    if ($s -eq 256) { $bmp.Save((Join-Path $PSScriptRoot 'hyprwin.png'), [System.Drawing.Imaging.ImageFormat]::Png) }
     $bmp.Dispose()
     , $ms.ToArray()
 }
@@ -67,5 +67,5 @@ for ($i = 0; $i -lt $sizes.Count; $i++) {
     $offset += $len
 }
 foreach ($img in $images) { $bw.Write($img) }
-[System.IO.File]::WriteAllBytes((Join-Path $PSScriptRoot 'gromak.ico'), $out.ToArray())
-"wrote gromak.ico ($($sizes -join ', ') px)"
+[System.IO.File]::WriteAllBytes((Join-Path $PSScriptRoot 'hyprwin.ico'), $out.ToArray())
+"wrote hyprwin.ico ($($sizes -join ', ') px)"

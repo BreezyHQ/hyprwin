@@ -46,7 +46,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS: &str = "gromak_bar";
+const CLASS: &str = "hyprwin_bar";
 const CLOCK_TIMER: usize = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
@@ -90,7 +90,7 @@ pub struct WsItem {
     pub active: bool,
     /// Has at least one window.
     pub occupied: bool,
-    /// Claimed by an AI agent (see `gromak mcp`).
+    /// Claimed by an AI agent (see `hyprwin mcp`).
     pub agent: bool,
 }
 
@@ -291,7 +291,7 @@ pub struct Bar {
 impl Bar {
     pub fn new(rect: Rect, style: Style) -> Option<Bar> {
         let class = wide(CLASS);
-        let title = wide("gromak bar");
+        let title = wide("hyprwin bar");
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,

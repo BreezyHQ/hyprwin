@@ -1,13 +1,13 @@
-# gromak
+# hyprwin
 
 **A minimal, keyboard-driven tiling window manager for Windows, inspired by Hyprland.**
 
-gromak arranges your windows into a clean dwindle layout with gaps, gives you
+hyprwin arranges your windows into a clean dwindle layout with gaps, gives you
 ten workspaces per monitor that you can flip between instantly, and stays out of
 the way: one slim, blurred bar per monitor, a coloured border on the focused
 window, and nothing else.
 
-![gromak with a floating window and the bar's calendar popup](docs/screenshots/desktop.png)
+![hyprwin with a floating window and the bar's calendar popup](docs/screenshots/desktop.png)
 
 ![The Win+Space launcher searching orc.pictures GIFs](docs/screenshots/launcher.png)
 
@@ -15,8 +15,11 @@ window, and nothing else.
 
 <p align="center"><img src="docs/screenshots/clock.png" alt="The bar's clock popup" width="300"></p>
 
-> **Status:** early (v0.1). It is usable day to day, but expect rough edges.
-> If gromak ever exits unexpectedly, run `gromak --restore` to bring back
+> **hyprwin used to be called gromak.** Your config and data move over by
+> themselves; see [Upgrading from gromak](#upgrading-from-gromak).
+
+> **Status:** early (v0.2). It is usable day to day, but expect rough edges.
+> If hyprwin ever exits unexpectedly, run `hyprwin --restore` to bring back
 > windows that were on hidden workspaces and turn Windows Snap back on.
 
 ## Features
@@ -48,7 +51,7 @@ window, and nothing else.
   output of any command. Click a widget for its panel: join Wi-Fi networks,
   switch Wi-Fi or Bluetooth, watch CPU and memory graphs, set the volume.
 - **Goeist built in.** The bar and its panels use Goeist and Goeist Mono
-  (rounded Geist, SIL Open Font License), embedded in gromak, so nothing needs
+  (rounded Geist, SIL Open Font License), embedded in hyprwin, so nothing needs
   installing.
 - **Themed by your wallpaper.** The bar and the focused window's border take
   their colours from your desktop wallpaper and follow it when it changes,
@@ -57,12 +60,12 @@ window, and nothing else.
 - **Focus borders.** Uses Windows 11's native DWM window borders.
 - **Window rules.** Float, ignore, or pin windows to workspaces by exe, class, or title.
 - **Multi-monitor and per-monitor DPI aware.** Gaps and the bar scale with each display.
-- **Workspaces for AI agents.** `gromak mcp` lets an agent claim a workspace
+- **Workspaces for AI agents.** `hyprwin mcp` lets an agent claim a workspace
   on the monitor you name and work there through
   [agent-desktop](https://github.com/vercel-labs/agent-desktop) without
   touching your mouse, keyboard focus or screen. See [AI agents](#ai-agents-mcp).
 - **Safe.** Hidden windows are tracked on disk and restored on exit, logoff,
-  crash recovery, or `gromak --restore`. No DLL injection and no admin rights required.
+  crash recovery, or `hyprwin --restore`. No DLL injection and no admin rights required.
 - **Small.** A single executable of about 2.3 MB, fonts included, with no runtime dependencies.
 
 ## Resource usage
@@ -77,7 +80,7 @@ launcher used a few times:
 | CPU | ~0% when idle; it only wakes on window events, input and animations |
 | Executable | ~2.3 MB |
 
-Most of that memory isn't gromak itself. The bar, launcher and popups are
+Most of that memory isn't hyprwin itself. The bar, launcher and popups are
 drawn on the GPU with Direct2D, which loads your graphics driver (often 40 MB
 or more). Listing your apps and their icons in the launcher loads the
 Windows shell libraries. App icons and GIF previews are cached after first
@@ -92,18 +95,21 @@ use, so the launcher opens instantly.
 
 ### Installer (recommended)
 
-Download `gromak-<version>-setup.exe` from the
-[latest release](https://github.com/radiumcoders/gromak/releases/latest) and
+Download `hyprwin-<version>-setup.exe` from the
+[latest release](https://github.com/BreezyHQ/hyprwin/releases/latest) and
 run it. It installs for your user only (no administrator prompt) and:
 
-- adds **gromak** to the Start menu;
-- can start gromak when you sign in (ticked by default). Turn this on or off
+- adds **hyprwin** to the Start menu;
+- can start hyprwin when you sign in (ticked by default). Turn this on or off
   later in Task Manager → Startup apps;
 - registers an uninstaller under Settings → Apps.
 
 Running a newer installer upgrades in place and keeps your choices.
-Uninstalling quits gromak cleanly first and leaves your config in
-`%USERPROFILE%\.config\gromak` alone.
+Uninstalling quits hyprwin cleanly first and leaves your config in
+`%USERPROFILE%\.config\hyprwin` alone.
+
+> Releases up to 0.2.0 came out under the old name, so their files are called
+> `gromak-<version>-…`.
 
 > The builds aren't code-signed yet, so Windows SmartScreen may say
 > "Windows protected your PC". Click **More info → Run anyway**. Each
@@ -111,17 +117,17 @@ Uninstalling quits gromak cleanly first and leaves your config in
 
 ### Portable
 
-Download `gromak-<version>-x64.exe` from the same release, put it anywhere,
+Download `hyprwin-<version>-x64.exe` from the same release, put it anywhere,
 and run it. To start it at sign-in, press `Win+R`, run `shell:startup`, and
 put a shortcut to it in that folder.
 
 ### From source
 
 ```powershell
-git clone https://github.com/radiumcoders/gromak
-cd gromak
+git clone https://github.com/BreezyHQ/hyprwin
+cd hyprwin
 cargo build --release
-.\target\release\gromak.exe
+.\target\release\hyprwin.exe
 ```
 
 To build the installer yourself, install
@@ -130,10 +136,30 @@ To build the installer yourself, install
 `powershell -File installer\build.ps1`. The installer, the portable exe and
 the checksums end up in `target\installer\`.
 
+### Upgrading from gromak
+
+hyprwin is the same program under a new name. On its first start it:
+
+- copies `%USERPROFILE%\.config\gromak` to `.config\hyprwin` and renames
+  `gromak.toml` to `hyprwin.toml` (the old folder stays as a backup);
+- moves the launcher history, the GIF cache and any saved Windows settings
+  from `%LOCALAPPDATA%\gromak` to `%LOCALAPPDATA%\hyprwin`.
+
+The installer quits gromak and replaces it, including its Start menu entry
+and its start at sign-in. With the portable exe, exit gromak first: hyprwin
+won't start while gromak runs.
+
+Two things you need to change yourself:
+
+- **AI agents:** the MCP tools are now called `hyprwin_…` and the exe has
+  moved. Run `claude mcp remove gromak`, then add hyprwin as shown under
+  [Setup](#setup).
+- **Your own scripts and shortcuts** that call `gromak.exe`.
+
 ## Default keybindings
 
 `mod` is **Alt** by default. Set `general.mod` to `"win"` or `"ctrl+alt"` in
-the config to change it. With `mod = "win"`, gromak takes over Windows' own
+the config to change it. With `mod = "win"`, hyprwin takes over Windows' own
 Win+key shortcuts (Win+1…9, Win+D, …) through a low-level keyboard hook, and
 pressing Win on its own still opens the Start menu. The one exception is
 **Win+L**, which always locks the PC, so use the arrow-key bindings for
@@ -161,13 +187,13 @@ moving focus right.
 | `mod+Shift+F` | True fullscreen |
 | `mod+T` | Toggle the split direction |
 | `mod+Shift+R` | Reload the config |
-| `mod+Shift+E` | Exit gromak (restores all windows) |
+| `mod+Shift+E` | Exit hyprwin (restores all windows) |
 
 ## Configuration
 
-The config lives at `%USERPROFILE%\.config\gromak\gromak.toml` and is created
+The config lives at `%USERPROFILE%\.config\hyprwin\hyprwin.toml` and is created
 with commented defaults on first launch. Edit it, then press `mod+Shift+R` to
-reload. If the file has an error, gromak says so in the bar and keeps the
+reload. If the file has an error, hyprwin says so in the bar and keeps the
 previous config.
 
 ```toml
@@ -180,7 +206,7 @@ hide_taskbar = false
 focus_follows_mouse = false
 start_menu = "tap"       # or "double_tap" / "never" (also blocks Ctrl+Esc)
 mouse_drag = true
-disable_snap = true      # turn off Windows Snap while gromak runs
+disable_snap = true      # turn off Windows Snap while hyprwin runs
 
 [theme]
 source = "wallpaper"  # or "accent" or "manual"
@@ -201,7 +227,7 @@ enabled = true
 style = "islands"       # or "full"
 blur = true             # frosted-glass backdrop (full style)
 height = 26
-opacity = 0.55       # background opacity, 0.0 - 1.0
+opacity = 1.0        # background opacity, 0.0 - 1.0
 corner_radius = 8    # 0 for sharp corners everywhere
 font = "Goeist"           # built in; or an installed family / a .ttf file
 font_mono = "Goeist Mono" # numbers: clock, percentages
@@ -235,7 +261,7 @@ float = true
 
 The full reference, including every dispatcher, is in
 [`config/default.toml`](config/default.toml). You can also print it with
-`gromak --default-config`.
+`hyprwin --default-config`.
 
 ### App launcher
 
@@ -254,7 +280,7 @@ finds Terminal, and the matched letters are highlighted.
 
 The list is the same as Start's "All apps" (`shell:AppsFolder`), including
 Microsoft Store apps. Apps you launch often move to the top. The launch
-counts are kept in `%LOCALAPPDATA%\gromak\launcher_history.txt`.
+counts are kept in `%LOCALAPPDATA%\hyprwin\launcher_history.txt`.
 
 #### Power and session
 
@@ -315,14 +341,14 @@ to switch between them, and set the default with `[launcher] gif_style =
 The GIF goes on the clipboard as a file, the same way Explorer copies one,
 so it stays animated when pasted into Discord, Slack, a browser upload field
 or a folder. The catalog, thumbnails and GIFs are cached in
-`%LOCALAPPDATA%\gromak\orc\`. Each file is downloaded once, and the catalog
+`%LOCALAPPDATA%\hyprwin\orc\`. Each file is downloaded once, and the catalog
 is refreshed every six hours. GIFs are made by
-[OrcDev](https://orcdev.com) and fetched from the public site; gromak does
+[OrcDev](https://orcdev.com) and fetched from the public site; hyprwin does
 not bundle any of them.
 
 ### Theme
 
-By default, gromak picks its colours from your wallpaper. It finds the most
+By default, hyprwin picks its colours from your wallpaper. It finds the most
 vivid colour in the image and uses it as the accent (the active workspace
 pill, the clock dot and the focused window's border). It then tints the bar
 with the image's overall tone. When you change the wallpaper, or a slideshow
@@ -337,19 +363,19 @@ fall back to your Windows accent colour.
 ### Hiding the Windows taskbar
 
 Set `hide_taskbar = true` under `[general]` to hide the Windows taskbar while
-gromak runs (for example if you use another taskbar or launcher). Windows are
-then tiled over the full screen, and the taskbar comes back when gromak exits.
-If Explorer re-shows it, gromak hides it again.
+hyprwin runs (for example if you use another taskbar or launcher). Windows are
+then tiled over the full screen, and the taskbar comes back when hyprwin exits.
+If Explorer re-shows it, hyprwin hides it again.
 
 ### Windows Snap
 
-While gromak runs, Windows' own snapping is turned off: dragging a window to
+While hyprwin runs, Windows' own snapping is turned off: dragging a window to
 a screen edge, the Snap Layouts flyout (top of the screen and the maximize
 button), and Snap Assist. Otherwise Windows would resize windows behind the
 tiler's back. This is the "Snap windows" switch in Settings → System →
-Multitasking. Your previous setting comes back when gromak exits or you log
-off. If gromak ever crashes, it is restored the next time gromak starts, or
-by `gromak --restore`. Set `disable_snap = false` under `[general]` to leave
+Multitasking. Your previous setting comes back when hyprwin exits or you log
+off. If hyprwin ever crashes, it is restored the next time hyprwin starts, or
+by `hyprwin --restore`. Set `disable_snap = false` under `[general]` to leave
 Snap alone.
 
 ### Window rules
@@ -361,7 +387,7 @@ Matching ignores case, and `title` matches a substring. A matching rule can:
 - `ignore = true`: leave the window completely alone.
 - `workspace = N`: open the window on workspace N.
 
-Run `gromak --list-windows` to see the exe, class, and title of every window
+Run `hyprwin --list-windows` to see the exe, class, and title of every window
 you could write a rule for.
 
 ### Dispatchers
@@ -386,13 +412,13 @@ you could write a rule for.
 
 ## AI agents (MCP)
 
-gromak can give an AI agent ("clanker") a workspace of its own, so it can use
-desktop apps while you keep working. `gromak mcp` is a
+hyprwin can give an AI agent ("clanker") a workspace of its own, so it can use
+desktop apps while you keep working. `hyprwin mcp` is a
 [Model Context Protocol](https://modelcontextprotocol.io) server. Pair it with
 Vercel's [agent-desktop](https://github.com/vercel-labs/agent-desktop), which
 operates apps through UI Automation, without the mouse or your keyboard focus:
 
-- **gromak** gives the agent a workspace on the monitor you name ("top",
+- **hyprwin** gives the agent a workspace on the monitor you name ("top",
   "bottom", "left", "right", "primary" or a number), starts apps there, and
   lists their windows.
 - **agent-desktop** reads and operates those windows: snapshots, clicks,
@@ -400,7 +426,7 @@ operates apps through UI Automation, without the mouse or your keyboard focus:
 
 While you look at another workspace, the agent's windows are moved just
 off-screen rather than hidden: they keep running and can still be driven,
-but you never see them and they never take your focus. If one tries, gromak
+but you never see them and they never take your focus. If one tries, hyprwin
 gives focus straight back to your window. To watch the agent, switch to its
 workspace like any other; its number is drawn in the accent colour on the bar.
 
@@ -408,7 +434,7 @@ workspace like any other; its number is drawn in the accent colour on the bar.
 
 ```powershell
 npm install -g agent-desktop
-claude mcp add gromak -- "$env:LOCALAPPDATA\Programs\gromak\gromak.exe" mcp
+claude mcp add hyprwin -- "$env:LOCALAPPDATA\Programs\hyprwin\hyprwin.exe" mcp
 claude mcp add agent-desktop -- cmd /c agent-desktop mcp
 ```
 
@@ -417,17 +443,17 @@ Other MCP clients take the same two servers as JSON:
 ```json
 {
   "mcpServers": {
-    "gromak": { "command": "C:\Users\you\AppData\Local\Programs\gromak\gromak.exe", "args": ["mcp"] },
+    "hyprwin": { "command": "C:\\Users\\you\\AppData\\Local\\Programs\\hyprwin\\hyprwin.exe", "args": ["mcp"] },
     "agent-desktop": { "command": "cmd", "args": ["/c", "agent-desktop", "mcp"] }
   }
 }
 ```
 
-gromak must be running. Then ask the agent things like *"on the bottom
+hyprwin must be running. Then ask the agent things like *"on the bottom
 monitor, open Calculator and work out 7 + 2"*. The tools are
-`gromak_monitors`, `gromak_claim_workspace`, `gromak_launch`,
-`gromak_windows`, `gromak_move_window`, `gromak_close_window` and
-`gromak_release_workspace`. gromak's MCP instructions tell the agent to stay
+`hyprwin_monitors`, `hyprwin_claim_workspace`, `hyprwin_launch`,
+`hyprwin_windows`, `hyprwin_move_window`, `hyprwin_close_window` and
+`hyprwin_release_workspace`. hyprwin's MCP instructions tell the agent to stay
 headless in agent-desktop (no `--headed`, `focus-window`, `type`, `press` or
 mouse commands), since those would act on your screen.
 
@@ -438,33 +464,33 @@ Things to know:
   window you open in that moment could end up on the agent's workspace.
 - Parked windows still appear in Alt+Tab. Picking one sends focus back to
   your window; switch to the agent's workspace to look at it.
-- gromak listens on a local named pipe. Remote machines are refused, and only
+- hyprwin listens on a local named pipe. Remote machines are refused, and only
   programs running as you (or as an administrator) can send it requests.
 
 ## Command line
 
 ```
-gromak                  start the window manager
-gromak --list-windows   print exe, class and title of tileable windows
-gromak --check-config   validate the config file
-gromak --config-path    print where the config file lives
-gromak --default-config print the default config
-gromak --quit           exit the running gromak cleanly (like mod+shift+e)
-gromak mcp              serve the MCP tools that give AI agents a workspace
-gromak --restore        undo what a crashed session left behind
+hyprwin                  start the window manager
+hyprwin --list-windows   print exe, class and title of tileable windows
+hyprwin --check-config   validate the config file
+hyprwin --config-path    print where the config file lives
+hyprwin --default-config print the default config
+hyprwin --quit           exit the running hyprwin cleanly (like mod+shift+e)
+hyprwin mcp              serve the MCP tools that give AI agents a workspace
+hyprwin --restore        undo what a crashed session left behind
                         (hidden windows, off-screen windows, Windows Snap
                         and window shadows turned off)
-gromak --version
-gromak --help
+hyprwin --version
+hyprwin --help
 ```
 
-The log is written to `%LOCALAPPDATA%\gromak\gromak.log`. Release builds are
+The log is written to `%LOCALAPPDATA%\hyprwin\hyprwin.log`. Release builds are
 windowed apps with no console. A debug build (`cargo run`) also streams the
 log to the terminal.
 
 ## Compatibility with other apps
 
-gromak only intercepts the exact key combinations in your `[binds]`, plus
+hyprwin only intercepts the exact key combinations in your `[binds]`, plus
 the mouse wheel while a bound modifier is held. Every other shortcut reaches
 your apps unchanged. With `mod = "win"`, that includes Ctrl/Alt/Shift
 shortcuts, Ctrl+scroll zoom and Shift+scroll. Windows' own Win shortcuts keep
@@ -475,12 +501,12 @@ clipboard history or Win+N for notifications, remove or rebind that line in
 ## Known limitations
 
 - **Elevated windows.** Windows running as administrator (Task Manager,
-  installers) can only be managed if gromak itself runs as administrator.
+  installers) can only be managed if hyprwin itself runs as administrator.
   Otherwise they are left untouched.
-- **Alt shortcuts.** With `mod = "alt"`, gromak's bindings take precedence
+- **Alt shortcuts.** With `mod = "alt"`, hyprwin's bindings take precedence
   over apps' Alt shortcuts. Use `win` or `ctrl+alt` if that bothers you.
 - **Win key.** Win+L always locks Windows and cannot be rebound. While an
-  elevated window has focus, Win-key bindings only work if gromak also runs as
+  elevated window has focus, Win-key bindings only work if hyprwin also runs as
   administrator.
 - **Hidden workspaces hide taskbar buttons.** Windows on workspaces that aren't
   shown are hidden, so their taskbar buttons disappear until you switch back.
@@ -490,13 +516,13 @@ clipboard history or Win+N for notifications, remove or rebind that line in
 - Resizing tiles by dragging their edges
 - Per-workspace layouts (master/stack, monocle)
 - Named and persistent workspaces, scratchpad
-- A `gromak msg` command for scripting (the agent pipe is a start)
+- A `hyprwin msg` command for scripting (the agent pipe is a start)
 - More bar modules (battery)
 
 ## Building and contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to get started and
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how gromak works inside.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how hyprwin works inside.
 
 ## License
 

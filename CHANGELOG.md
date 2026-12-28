@@ -8,18 +8,25 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Workspaces for AI agents. `gromak mcp` is an MCP server (stdio) with tools to
+- Workspaces for AI agents. `hyprwin mcp` is an MCP server (stdio) with tools to
   list monitors by name ("top", "bottom", "left", "right", "primary"), claim a
   workspace, launch apps onto it, list, move and close its windows, and
   release it. Pair it with Vercel's agent-desktop to operate the apps. While
   not shown, an agent workspace's windows are parked off-screen instead of
   hidden, so they stay drivable through UI Automation, and they never keep
   the user's focus. Agent workspaces are marked on the bar.
-- `gromak --restore` and every start also bring back windows a crash left
+- `hyprwin --restore` and every start also bring back windows a crash left
   off-screen.
 
 ### Changed
 
+- **gromak is now called hyprwin.** The config folder is copied to
+  `%USERPROFILE%\.config\hyprwin` and the data in `%LOCALAPPDATA%\gromak`
+  moves to `%LOCALAPPDATA%\hyprwin` on the first start. The installer replaces
+  an installed gromak, and the two never run at the same time. The MCP tools
+  are now `hyprwin_*`, so agents need the server added again under its new
+  path. The repository is now
+  [BreezyHQ/hyprwin](https://github.com/BreezyHQ/hyprwin).
 - Rounded corners are the default again: `corner_radius = 8` for the bar,
   panels and launcher, and `decoration.square_corners = false` for windows.
   Set `corner_radius = 0` and `square_corners = true` for the sharp look.
@@ -149,6 +156,6 @@ All notable changes to this project are documented here. The format follows
 - gromak crashed on exit (after its cleanup had run) because graphics
   objects were released during process teardown.
 
-[Unreleased]: https://github.com/radiumcoders/gromak/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/radiumcoders/gromak/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/radiumcoders/gromak/releases/tag/v0.1.0
+[Unreleased]: https://github.com/BreezyHQ/hyprwin/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/BreezyHQ/hyprwin/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/BreezyHQ/hyprwin/releases/tag/v0.1.0

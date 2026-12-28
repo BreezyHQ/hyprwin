@@ -1,15 +1,15 @@
-//! System-wide Windows settings that gromak switches off while it runs:
+//! System-wide Windows settings that hyprwin switches off while it runs:
 //!
 //! - **Snap** (drag a window to a screen edge, the Snap Layouts flyout,
 //!   Snap Assist), which fights the tiler by resizing windows behind
-//!   gromak's back. This is the "Snap windows" switch in Settings → System →
+//!   hyprwin's back. This is the "Snap windows" switch in Settings → System →
 //!   Multitasking.
 //! - **Window shadows**, the "Show shadows under windows" visual effect, for
 //!   a flat look between tiles.
 //!
 //! These settings are system-wide and persist, so each original value is
-//! kept in a file in `%LOCALAPPDATA%\gromak\` until it has been put back. If
-//! gromak dies without cleaning up, the next start (or `gromak --restore`)
+//! kept in a file in `%LOCALAPPDATA%\hyprwin\` until it has been put back. If
+//! hyprwin dies without cleaning up, the next start (or `hyprwin --restore`)
 //! restores it from there.
 
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ pub const SHADOWS: Setting = Setting {
     value_in_pv: true,
 };
 
-/// Puts every setting back the way it was before gromak changed it.
+/// Puts every setting back the way it was before hyprwin changed it.
 pub fn restore_all() {
     SNAP.restore();
     SHADOWS.restore();
@@ -71,7 +71,7 @@ impl Setting {
     }
 
     /// Turns the setting off, remembering whether it was on. Safe to call
-    /// repeatedly: the value recorded first (before gromak touched it) wins.
+    /// repeatedly: the value recorded first (before hyprwin touched it) wins.
     pub fn disable(&self) {
         let path = self.path();
         if !path.exists() {
@@ -86,12 +86,12 @@ impl Setting {
         }
         if self.is_enabled() {
             self.set_enabled(false);
-            info!("{} turned off while gromak runs", self.name);
+            info!("{} turned off while hyprwin runs", self.name);
         }
     }
 
-    /// Puts the setting back the way it was before gromak turned it off.
-    /// Does nothing if gromak never touched it.
+    /// Puts the setting back the way it was before hyprwin turned it off.
+    /// Does nothing if hyprwin never touched it.
     pub fn restore(&self) {
         let path = self.path();
         let Ok(text) = std::fs::read_to_string(&path) else { return };

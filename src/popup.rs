@@ -34,7 +34,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS: &str = "gromak_popup";
+const CLASS: &str = "hyprwin_popup";
 const TICK_TIMER: usize = 1;
 const ANIM_TIMER: usize = 2;
 const OPEN_ANIMATION: Duration = Duration::from_millis(180);

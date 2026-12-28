@@ -1,12 +1,12 @@
-//! `gromak mcp`: a Model Context Protocol server over stdio that lets AI
+//! `hyprwin mcp`: a Model Context Protocol server over stdio that lets AI
 //! agents ("clankers") work on a workspace of their own without disturbing
 //! the user.
 //!
-//! An MCP client (Claude Code, Cursor, …) starts `gromak mcp` and speaks
+//! An MCP client (Claude Code, Cursor, …) starts `hyprwin mcp` and speaks
 //! newline-delimited JSON-RPC 2.0 on its stdin and stdout. Each tool call is
-//! forwarded to the running gromak over its pipe (see [`crate::agent`]).
+//! forwarded to the running hyprwin over its pipe (see [`crate::agent`]).
 //!
-//! gromak handles the window-manager side: monitors, workspaces, launching
+//! hyprwin handles the window-manager side: monitors, workspaces, launching
 //! apps onto the agent's workspace, keeping them drivable while the user
 //! looks elsewhere. Operating the apps themselves is left to Vercel's
 //! agent-desktop (`agent-desktop mcp`), which reads and drives windows
@@ -18,34 +18,34 @@ use std::io::{BufRead, Write};
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
 const INSTRUCTIONS: &str = "\
-gromak is the user's tiling window manager. It gives you a workspace of your own, so you can \
+hyprwin is the user's tiling window manager. It gives you a workspace of your own, so you can \
 work in desktop apps without disturbing what the user is doing.
 
-1. Call gromak_monitors. Monitors have names such as \"top\", \"bottom\", \"left\", \"right\" \
+1. Call hyprwin_monitors. Monitors have names such as \"top\", \"bottom\", \"left\", \"right\" \
 and \"primary\"; when the user names a monitor, use that name.
-2. Call gromak_claim_workspace with that monitor. You get a workspace id like \"2:9\".
-3. Start apps only with gromak_launch on your workspace. Never start them any other way \
+2. Call hyprwin_claim_workspace with that monitor. You get a workspace id like \"2:9\".
+3. Start apps only with hyprwin_launch on your workspace. Never start them any other way \
 (agent-desktop launch, a shell, Start menu): they would open on the user's screen.
 4. Operate the windows with agent-desktop's MCP tools (desktop_snapshot, desktop_click, \
 desktop_set_value, desktop_select, desktop_toggle, desktop_scroll, desktop_screenshot, ...), \
-passing the window id (\"w-123456\") that gromak_launch or gromak_windows returned. Your windows \
+passing the window id (\"w-123456\") that hyprwin_launch or hyprwin_windows returned. Your windows \
 stay off-screen while the user looks elsewhere, and agent-desktop drives them through UI \
 Automation without the mouse or keyboard focus.
 5. Stay out of the user's way: never use agent-desktop's --headed mode, focus-window, focus, \
 type (use set-value instead), press (it types into the user's focused window), or any mouse-* \
 command.
-6. When the task is done, close your windows (gromak_close_window) and call \
-gromak_release_workspace.";
+6. When the task is done, close your windows (hyprwin_close_window) and call \
+hyprwin_release_workspace.";
 
 fn tools() -> Value {
     let workspace = json!({
         "type": "string",
-        "description": "Workspace id from gromak_claim_workspace, like \"2:9\" or \"bottom:9\"."
+        "description": "Workspace id from hyprwin_claim_workspace, like \"2:9\" or \"bottom:9\"."
     });
     let window = json!({ "type": "string", "description": "Window id like \"w-123456\"." });
     json!([
         {
-            "name": "gromak_monitors",
+            "name": "hyprwin_monitors",
             "title": "List monitors",
             "description": "Lists the monitors with the names they answer to (\"top\", \"bottom\", \"left\", \
                 \"right\", \"primary\", or their number), what each shows, and which one the user is on.",
@@ -53,7 +53,7 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true }
         },
         {
-            "name": "gromak_claim_workspace",
+            "name": "hyprwin_claim_workspace",
             "title": "Claim a workspace",
             "description": "Claims a workspace for you on a monitor. Its windows stay off-screen while the user \
                 looks at something else, but keep running and can be driven with agent-desktop. Returns the \
@@ -69,12 +69,12 @@ fn tools() -> Value {
                         "type": "integer", "minimum": 1, "maximum": 10,
                         "description": "Workspace number on that monitor. Default: the highest free one."
                     },
-                    "agent": { "type": "string", "description": "Your name, shown in gromak's log." }
+                    "agent": { "type": "string", "description": "Your name, shown in hyprwin's log." }
                 }
             }
         },
         {
-            "name": "gromak_launch",
+            "name": "hyprwin_launch",
             "title": "Launch an app on your workspace",
             "description": "Starts a program (exe name or path, a document, or a URI) on your workspace without \
                 taking the user's focus, waits for its window, and returns the new windows with their ids \
@@ -92,16 +92,16 @@ fn tools() -> Value {
             }
         },
         {
-            "name": "gromak_windows",
+            "name": "hyprwin_windows",
             "title": "List your windows",
             "description": "Lists the windows on your workspace (or on all agent workspaces), with ids for agent-desktop.",
             "inputSchema": { "type": "object", "properties": { "workspace": workspace } },
             "annotations": { "readOnlyHint": true }
         },
         {
-            "name": "gromak_move_window",
+            "name": "hyprwin_move_window",
             "title": "Move a window to your workspace",
-            "description": "Moves a window gromak manages onto your workspace. Only do this when the user asked \
+            "description": "Moves a window hyprwin manages onto your workspace. Only do this when the user asked \
                 you to take over that window.",
             "inputSchema": {
                 "type": "object",
@@ -110,14 +110,14 @@ fn tools() -> Value {
             }
         },
         {
-            "name": "gromak_close_window",
+            "name": "hyprwin_close_window",
             "title": "Close one of your windows",
             "description": "Asks a window on your workspace to close (the app may ask to save first).",
             "inputSchema": { "type": "object", "properties": { "window": window }, "required": ["window"] },
             "annotations": { "destructiveHint": true }
         },
         {
-            "name": "gromak_release_workspace",
+            "name": "hyprwin_release_workspace",
             "title": "Release your workspace",
             "description": "Hands the workspace back to the user. Windows still on it stay there.",
             "inputSchema": { "type": "object", "properties": { "workspace": workspace }, "required": ["workspace"] }
@@ -125,16 +125,16 @@ fn tools() -> Value {
     ])
 }
 
-/// The gromak request for a tool call.
+/// The hyprwin request for a tool call.
 fn to_request(tool: &str, args: &Value) -> Option<Value> {
     let op = match tool {
-        "gromak_monitors" => "monitors",
-        "gromak_claim_workspace" => "claim",
-        "gromak_launch" => "launch",
-        "gromak_windows" => "windows",
-        "gromak_move_window" => "move_window",
-        "gromak_close_window" => "close_window",
-        "gromak_release_workspace" => "release",
+        "hyprwin_monitors" => "monitors",
+        "hyprwin_claim_workspace" => "claim",
+        "hyprwin_launch" => "launch",
+        "hyprwin_windows" => "windows",
+        "hyprwin_move_window" => "move_window",
+        "hyprwin_close_window" => "close_window",
+        "hyprwin_release_workspace" => "release",
         _ => return None,
     };
     let mut request = if args.is_object() { args.clone() } else { json!({}) };
@@ -151,7 +151,7 @@ fn call_tool(params: &Value) -> Value {
         Ok(reply) => {
             let failed = reply["ok"] != true;
             let text = if failed {
-                reply["error"].as_str().unwrap_or("gromak refused the request").to_string()
+                reply["error"].as_str().unwrap_or("hyprwin refused the request").to_string()
             } else {
                 serde_json::to_string_pretty(&reply).unwrap_or_default()
             };
@@ -175,7 +175,7 @@ fn handle(message: &Value) -> Option<Value> {
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "gromak", "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": "hyprwin", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": INSTRUCTIONS,
             }))
         }
@@ -226,12 +226,12 @@ mod tests {
         let init = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-06-18", "capabilities": {}}}))
         .unwrap();
-        assert_eq!(init["result"]["serverInfo"]["name"], "gromak");
+        assert_eq!(init["result"]["serverInfo"]["name"], "hyprwin");
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         let list = handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
         let names: Vec<&str> =
             list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"gromak_launch") && names.contains(&"gromak_claim_workspace"));
+        assert!(names.contains(&"hyprwin_launch") && names.contains(&"hyprwin_claim_workspace"));
         // Notifications get no reply; unknown methods get an error.
         assert!(handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
         assert_eq!(handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "nope"})).unwrap()["error"]["code"], -32601);
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn maps_tools_to_requests() {
-        let request = to_request("gromak_launch", &json!({"workspace": "2:9", "command": "notepad"})).unwrap();
+        let request = to_request("hyprwin_launch", &json!({"workspace": "2:9", "command": "notepad"})).unwrap();
         assert_eq!(request["op"], "launch");
         assert_eq!(request["command"], "notepad");
         assert!(to_request("rm_rf", &json!({})).is_none());

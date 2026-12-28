@@ -98,7 +98,7 @@ pub struct Device {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Details {
     pub has_wifi_adapter: bool,
-    /// Windows does not let gromak see the networks in range (on recent
+    /// Windows does not let hyprwin see the networks in range (on recent
     /// Windows 11, desktop apps need location access for that).
     pub scan_denied: bool,
     /// A scan is running.
@@ -507,7 +507,7 @@ fn secured(network: &WiFiAvailableNetwork) -> bool {
 /// Switches every radio of `kind` on or off.
 fn set_radio(kind: RadioKind, on: bool) -> Result<(), String> {
     let name = if kind == RadioKind::Bluetooth { "Bluetooth" } else { "Wi-Fi" };
-    let refused = || format!("Windows did not let gromak turn {name} {}", if on { "on" } else { "off" });
+    let refused = || format!("Windows did not let hyprwin turn {name} {}", if on { "on" } else { "off" });
     let access = Radio::RequestAccessAsync().and_then(|op| op.join()).map_err(|_| refused())?;
     if access != RadioAccessStatus::Allowed {
         return Err(refused());

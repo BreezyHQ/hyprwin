@@ -1,4 +1,4 @@
-//! Shared Direct2D / DirectWrite / WIC plumbing for gromak's own windows
+//! Shared Direct2D / DirectWrite / WIC plumbing for hyprwin's own windows
 //! (the bar and the launcher).
 //!
 //! Both are per-pixel-alpha layered windows: a frame is drawn with Direct2D
@@ -198,7 +198,7 @@ pub fn rgba(c: u32, a: f32) -> D2D1_COLOR_F {
 /// ones (the default).
 static SHARP: AtomicBool = AtomicBool::new(false);
 
-/// Turns sharp corners on or off for every surface gromak draws.
+/// Turns sharp corners on or off for every surface hyprwin draws.
 pub fn set_sharp(sharp: bool) {
     SHARP.store(sharp, Ordering::Relaxed);
 }
@@ -373,7 +373,7 @@ pub unsafe fn file_bitmap(f: &Factories, target: &ID2D1DCRenderTarget, path: &st
     d2d_bitmap(wic, target, &frame.into())
 }
 
-/// Goeist and Goeist Mono, built into gromak (SIL Open Font License, see
+/// Goeist and Goeist Mono, built into hyprwin (SIL Open Font License, see
 /// `assets/fonts/OFL.txt`), so the default look needs no installed fonts.
 static BUILTIN_FONTS: [(&str, &[u8]); 2] = [
     ("goeist", include_bytes!("../assets/fonts/Goeist-Variable.ttf")),
