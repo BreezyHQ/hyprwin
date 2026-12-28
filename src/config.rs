@@ -829,6 +829,15 @@ mod tests {
     }
 
     #[test]
+    fn example_file_works() {
+        let example = parse(include_str!("../config/example.toml")).unwrap();
+        assert_eq!(example.general.modifier, "win");
+        let (binds, errors) = example.compile_binds();
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(binds.len() > 40);
+    }
+
+    #[test]
     fn default_binds_all_compile() {
         let (binds, errors) = Config::default().compile_binds();
         assert!(errors.is_empty(), "{errors:?}");
