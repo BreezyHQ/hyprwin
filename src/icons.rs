@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DCRenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
     D2D1_ARC_SIZE_SMALL, D2D1_ELLIPSE, D2D1_SWEEP_DIRECTION_CLOCKWISE,
 };
 use windows_numerics::Vector2;
@@ -21,7 +21,7 @@ use windows_numerics::Vector2;
 /// vertical centre is `cy`.
 pub struct Icon<'a> {
     pub f: &'a Factories,
-    pub target: &'a ID2D1DCRenderTarget,
+    pub target: &'a ID2D1RenderTarget,
     pub brush: &'a ID2D1SolidColorBrush,
     /// A stroke style with round caps and joins.
     pub round: &'a ID2D1StrokeStyle,

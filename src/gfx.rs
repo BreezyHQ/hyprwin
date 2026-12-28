@@ -7,20 +7,20 @@
 
 use crate::layout::Rect;
 use crate::win::wide;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::PCWSTR;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED,
@@ -29,8 +29,9 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut, WICBitmapUsePremultipliedAlpha,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICBitmapSource, IWICImagingFactory,
+    WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut, WICBitmapUsePremultipliedAlpha,
+    WICRect,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
@@ -38,13 +39,13 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, AC_SRC_ALPHA,
     AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
+use windows_sys::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindowIndirect, ULW_ALPHA, UPDATELAYEREDWINDOWINFO};
 
 /// Process-wide graphics factories (created once, on the main thread).
 pub struct Factories {
     pub d2d: ID2D1Factory,
     pub dwrite: IDWriteFactory,
-    pub wic: Option<IWICImagingFactory>,
+    pub wic: IWICImagingFactory,
 }
 
 thread_local! {
@@ -57,11 +58,15 @@ pub fn init() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let d2d: windows::core::Result<ID2D1Factory> = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None);
         let dwrite: windows::core::Result<IDWriteFactory> = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED);
-        let wic: Option<IWICImagingFactory> =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
-        match (d2d, dwrite) {
-            (Ok(d2d), Ok(dwrite)) => FACTORIES.with(|f| *f.borrow_mut() = Some(Factories { d2d, dwrite, wic })),
-            (Err(e), _) | (_, Err(e)) => error!("could not initialise Direct2D/DirectWrite: {e}"),
+        let wic: windows::core::Result<IWICImagingFactory> =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER);
+        match (d2d, dwrite, wic) {
+            (Ok(d2d), Ok(dwrite), Ok(wic)) => {
+                FACTORIES.with(|f| *f.borrow_mut() = Some(Factories { d2d, dwrite, wic }));
+            }
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                error!("could not initialise Direct2D/DirectWrite/WIC: {e}");
+            }
         }
     }
 }
@@ -84,6 +89,7 @@ pub struct Surface {
     pub dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
+    bits: *mut u8,
 }
 
 impl Surface {
@@ -109,7 +115,7 @@ impl Surface {
                 return None;
             }
             let old = SelectObject(dc, bitmap as HGDIOBJ);
-            Some(Surface { dc, bitmap, old })
+            Some(Surface { dc, bitmap, old, bits: bits.cast() })
         }
     }
 }
@@ -124,17 +130,21 @@ impl Drop for Surface {
     }
 }
 
-/// A DC render target (pixels = DIPs) and a reusable solid brush.
-pub unsafe fn render_target(f: &Factories) -> windows::core::Result<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
-    let props = D2D1_RENDER_TARGET_PROPERTIES {
-        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-        dpiX: 96.0,
-        dpiY: 96.0,
-        usage: D2D1_RENDER_TARGET_USAGE_NONE,
-        minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-    };
-    let target = f.d2d.CreateDCRenderTarget(&props)?;
+/// How hyprwin draws: in software, with pixels as units.
+///
+/// The surfaces are small and have to end up in system memory either way, so
+/// a hardware target would only add a copy back from the GPU to every frame,
+/// and load the GPU driver (tens of megabytes) into hyprwin.
+const SOFTWARE: D2D1_RENDER_TARGET_PROPERTIES = D2D1_RENDER_TARGET_PROPERTIES {
+    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+    dpiX: 96.0,
+    dpiY: 96.0,
+    usage: D2D1_RENDER_TARGET_USAGE_NONE,
+    minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+};
+
+unsafe fn set_quality(f: &Factories, target: &ID2D1RenderTarget) {
     target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     // Crisper text: natural, symmetric rendering with full contrast.
@@ -149,8 +159,76 @@ pub unsafe fn render_target(f: &Factories) -> windows::core::Result<(ID2D1DCRend
             target.SetTextRenderingParams(&params);
         }
     }
+}
+
+/// A DC render target and a reusable solid brush.
+pub unsafe fn render_target(f: &Factories) -> windows::core::Result<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
+    let target = f.d2d.CreateDCRenderTarget(&SOFTWARE)?;
+    set_quality(f, &target);
     let brush = target.CreateSolidColorBrush(&rgba(0, 1.0), None)?;
     Ok((target, brush))
+}
+
+/// A fixed-size drawing that keeps its pixels between frames, so that a frame
+/// can repaint and [`present`](Canvas::present) just a few columns.
+///
+/// Direct2D draws into a WIC bitmap, from which the changed columns are
+/// copied to a [`Surface`]. That takes microseconds; a DC render target
+/// instead costs a fifth of a millisecond per frame before drawing anything.
+pub struct Canvas {
+    target: ID2D1RenderTarget,
+    bitmap: IWICBitmap,
+    surface: Surface,
+    size: (i32, i32),
+}
+
+impl Canvas {
+    pub unsafe fn new(f: &Factories, w: i32, h: i32) -> windows::core::Result<Canvas> {
+        let bitmap = f.wic.CreateBitmap(w as u32, h as u32, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
+        let target = f.d2d.CreateWicBitmapRenderTarget(&bitmap, &SOFTWARE)?;
+        set_quality(f, &target);
+        let surface = Surface::new(w, h).ok_or_else(windows::core::Error::from_thread)?;
+        Ok(Canvas { target, bitmap, surface, size: (w, h) })
+    }
+
+    /// The pixels last drawn (32-bit premultiplied BGRA).
+    #[cfg(test)]
+    pub fn pixels(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.surface.bits, (self.size.0 * self.size.1 * 4) as usize) }
+    }
+
+    pub fn target(&self) -> &ID2D1RenderTarget {
+        &self.target
+    }
+
+    /// Starts a frame that repaints the columns from `l` to `r` (exclusive),
+    /// and clears them.
+    pub unsafe fn begin(&self, l: i32, r: i32) {
+        self.target.BeginDraw();
+        let clip = D2D_RECT_F { left: l as f32, top: 0.0, right: r as f32, bottom: self.size.1 as f32 };
+        self.target.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+        self.target.Clear(Some(&rgba(0, 0.0)));
+    }
+
+    /// Ends the frame started with the same columns.
+    pub unsafe fn end(&self, l: i32, r: i32) -> windows::core::Result<()> {
+        self.target.PopAxisAlignedClip();
+        self.target.EndDraw(None, None)?;
+        let (w, h) = self.size;
+        assert!(0 <= l && l < r && r <= w, "columns {l}..{r} of {w}");
+        let (stride, offset) = (w as usize * 4, l as usize * 4);
+        // The surface's pixels, from the first changed one to its end.
+        let pixels = std::slice::from_raw_parts_mut(self.surface.bits.add(offset), stride * h as usize - offset);
+        self.bitmap.CopyPixels(&WICRect { X: l, Y: 0, Width: r - l, Height: h }, stride as u32, pixels)
+    }
+
+    /// Shows the canvas in the layered window `hwnd` at `rect`, of which only
+    /// the columns from `l` to `r` (exclusive) changed. Returns whether
+    /// Windows took it.
+    pub unsafe fn present(&self, hwnd: isize, rect: Rect, (l, r): (i32, i32)) -> bool {
+        let dirty = RECT { left: l, top: 0, right: r, bottom: rect.h };
+        update_window(hwnd, &self.surface, rect, 255, Some(&dirty))
+    }
 }
 
 /// Points `target` at the first `w`×`h` pixels of `surface`.
@@ -163,25 +241,32 @@ pub unsafe fn bind(target: &ID2D1DCRenderTarget, surface: &Surface, w: i32, h: i
 /// window `hwnd`, placing it at `rect.x`, `rect.y`, with an overall opacity of
 /// `alpha` (255 = as drawn), used for fade animations.
 pub unsafe fn present(hwnd: isize, surface: &Surface, rect: Rect, alpha: u8) {
+    update_window(hwnd, surface, rect, alpha, None);
+}
+
+/// [`present`], optionally of just the part that changed.
+unsafe fn update_window(hwnd: isize, surface: &Surface, rect: Rect, alpha: u8, dirty: Option<&RECT>) -> bool {
     let blend = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
         BlendFlags: 0,
         SourceConstantAlpha: alpha,
         AlphaFormat: AC_SRC_ALPHA as u8,
     };
-    let screen = GetDC(null_mut());
-    UpdateLayeredWindow(
-        hwnd as HWND,
-        screen,
-        &POINT { x: rect.x, y: rect.y },
-        &SIZE { cx: rect.w, cy: rect.h },
-        surface.dc,
-        &POINT { x: 0, y: 0 },
-        0,
-        &blend,
-        ULW_ALPHA,
-    );
-    ReleaseDC(null_mut(), screen);
+    let (position, size, origin) =
+        (POINT { x: rect.x, y: rect.y }, SIZE { cx: rect.w, cy: rect.h }, POINT { x: 0, y: 0 });
+    let info = UPDATELAYEREDWINDOWINFO {
+        cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+        hdcDst: null_mut(), // the screen
+        pptDst: &position,
+        psize: &size,
+        hdcSrc: surface.dc,
+        pptSrc: &origin,
+        crKey: 0,
+        pblend: &blend,
+        dwFlags: ULW_ALPHA,
+        prcDirty: dirty.map_or(null(), |r| r),
+    };
+    UpdateLayeredWindowIndirect(hwnd as HWND, &info) != 0
 }
 
 /// `COLORREF` plus alpha to a Direct2D colour.
@@ -229,7 +314,7 @@ pub fn shape(l: f32, t: f32, r: f32, b: f32, radius: f32) -> D2D1_ROUNDED_RECT {
 /// A 1 px border just inside `(l, t, r, b)`: exact pixel lines when corners
 /// are sharp, a rounded outline otherwise.
 pub unsafe fn border(
-    target: &ID2D1DCRenderTarget,
+    target: &ID2D1RenderTarget,
     brush: &ID2D1SolidColorBrush,
     (l, t, r, b): (f32, f32, f32, f32),
     radius: f32,
@@ -269,7 +354,8 @@ pub unsafe fn text_format(f: &Factories, font: &str, weight: i32, px: f32) -> wi
     Ok(format)
 }
 
-/// A measured, single-line piece of text.
+/// A measured, single-line piece of text. Cloning only adds references.
+#[derive(Clone, PartialEq)]
 pub struct Label {
     pub layout: IDWriteTextLayout,
     pub width: f32,
@@ -283,10 +369,62 @@ pub unsafe fn label(f: &Factories, format: &IDWriteTextFormat, text: &str, max_w
     Some(Label { layout, width: metrics.widthIncludingTrailingWhitespace.min(max_w).ceil() })
 }
 
+struct CachedLabel {
+    /// Keeps the format alive, so that its address stays a valid key.
+    format: IDWriteTextFormat,
+    max_w: f32,
+    h: f32,
+    text: String,
+    label: Label,
+    /// The frame that last used it.
+    frame: u32,
+}
+
+/// Text layouts kept from one frame to the next: shaping text costs far more
+/// than drawing it, and most text on a frame was on the previous one too.
+///
+/// The layouts are shared between frames, so they must not be modified.
+#[derive(Default)]
+pub struct Labels {
+    cached: RefCell<Vec<CachedLabel>>,
+    frame: Cell<u32>,
+}
+
+impl Labels {
+    /// Like [`label`], reusing the layout of an earlier frame if it has one.
+    pub unsafe fn get(
+        &self,
+        f: &Factories,
+        format: &IDWriteTextFormat,
+        text: &str,
+        max_w: f32,
+        h: f32,
+    ) -> Option<Label> {
+        let mut cached = self.cached.borrow_mut();
+        let frame = self.frame.get();
+        if let Some(c) =
+            cached.iter_mut().find(|c| c.text == text && c.max_w == max_w && c.h == h && c.format == *format)
+        {
+            c.frame = frame;
+            return Some(c.label.clone());
+        }
+        let label = label(f, format, text, max_w, h)?;
+        cached.push(CachedLabel { format: format.clone(), max_w, h, text: text.into(), label: label.clone(), frame });
+        Some(label)
+    }
+
+    /// Ends a frame: forgets the layouts it did not use.
+    pub fn end_frame(&self) {
+        let frame = self.frame.get();
+        self.cached.borrow_mut().retain(|c| c.frame == frame);
+        self.frame.set(frame.wrapping_add(1));
+    }
+}
+
 /// Converts a WIC image into a premultiplied Direct2D bitmap.
 unsafe fn d2d_bitmap(
     wic: &IWICImagingFactory,
-    target: &ID2D1DCRenderTarget,
+    target: &ID2D1RenderTarget,
     source: &IWICBitmapSource,
 ) -> Option<ID2D1Bitmap> {
     let converter = wic.CreateFormatConverter().ok()?;
@@ -304,16 +442,16 @@ unsafe fn d2d_bitmap(
 }
 
 /// Converts an `HICON` (with its alpha channel) into a Direct2D bitmap.
-pub unsafe fn icon_bitmap(f: &Factories, target: &ID2D1DCRenderTarget, hicon: isize) -> Option<ID2D1Bitmap> {
-    let wic = f.wic.as_ref()?;
+pub unsafe fn icon_bitmap(f: &Factories, target: &ID2D1RenderTarget, hicon: isize) -> Option<ID2D1Bitmap> {
+    let wic = &f.wic;
     let source = wic.CreateBitmapFromHICON(windows::Win32::UI::WindowsAndMessaging::HICON(hicon as _)).ok()?;
     d2d_bitmap(wic, target, &source.into())
 }
 
 /// Converts a 32-bit `HBITMAP` with premultiplied alpha (as returned by the
 /// shell's image factory) into a Direct2D bitmap.
-pub unsafe fn hbitmap_bitmap(f: &Factories, target: &ID2D1DCRenderTarget, hbitmap: isize) -> Option<ID2D1Bitmap> {
-    let wic = f.wic.as_ref()?;
+pub unsafe fn hbitmap_bitmap(f: &Factories, target: &ID2D1RenderTarget, hbitmap: isize) -> Option<ID2D1Bitmap> {
+    let wic = &f.wic;
     let source = wic
         .CreateBitmapFromHBITMAP(
             windows::Win32::Graphics::Gdi::HBITMAP(hbitmap as _),
@@ -361,10 +499,10 @@ pub unsafe fn text_format_from_file(
 }
 
 /// Decodes an image file (PNG, JPEG, …) into a Direct2D bitmap.
-pub unsafe fn file_bitmap(f: &Factories, target: &ID2D1DCRenderTarget, path: &std::path::Path) -> Option<ID2D1Bitmap> {
+pub unsafe fn file_bitmap(f: &Factories, target: &ID2D1RenderTarget, path: &std::path::Path) -> Option<ID2D1Bitmap> {
     use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::Graphics::Imaging::WICDecodeMetadataCacheOnDemand;
-    let wic = f.wic.as_ref()?;
+    let wic = &f.wic;
     let name = wide(&path.to_string_lossy());
     let decoder = wic
         .CreateDecoderFromFilename(PCWSTR(name.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)

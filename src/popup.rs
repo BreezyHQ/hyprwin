@@ -324,6 +324,7 @@ fn close() {
     if with_state(|p| p.kind.panel().is_some()) == Some(true) {
         status::request(Request::Watch(false));
     }
+    with_state(|p| p.surface = None);
     let hwnd = HWND_POPUP.load(Ordering::Relaxed) as HWND;
     unsafe {
         KillTimer(hwnd, TICK_TIMER);

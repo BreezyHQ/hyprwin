@@ -70,21 +70,22 @@ window, and nothing else.
 
 ## Resource usage
 
-Measured on Windows 11 with two 1080p monitors, a release build, and the
-launcher used a few times:
+Measured on Windows 11 (Ryzen 5 5600) with a release build of the bar and
+launcher code: two 1080p bars with the default widgets, and the launcher used a
+few times:
 
 | | |
 |---|---|
-| RAM (working set) | ~100 MB |
-| RAM (private) | ~85 MB |
-| CPU | ~0% when idle; it only wakes on window events, input and animations |
-| Executable | ~2.3 MB |
+| RAM (private) | ~18 MB (~13 MB before the launcher is first used) |
+| RAM (working set) | ~65 MB (~35 MB before the launcher is first used) |
+| CPU | ~0.02% when idle, nearly all of it for the live CPU and memory widgets |
+| Executable | ~2.5 MB |
 
-Most of that memory isn't hyprwin itself. The bar, launcher and popups are
-drawn on the GPU with Direct2D, which loads your graphics driver (often 40 MB
-or more). Listing your apps and their icons in the launcher loads the
-Windows shell libraries. App icons and GIF previews are cached after first
-use, so the launcher opens instantly.
+The working set is mostly Windows' own libraries, shared with other programs;
+listing your apps and their icons in the launcher loads the Windows shell. The
+graphics driver stays out: the bar, launcher and popups are drawn in software,
+and only the parts that changed. App icons and GIF previews are loaded in the
+background and cached after first use.
 
 ## Requirements
 
@@ -195,6 +196,9 @@ The config lives at `%USERPROFILE%\.config\hyprwin\hyprwin.toml` and is created
 with commented defaults on first launch. Edit it, then press `mod+Shift+R` to
 reload. If the file has an error, hyprwin says so in the bar and keeps the
 previous config.
+
+[`config/example.toml`](config/example.toml) is a complete config from daily
+use: the Win key as `mod`, no Windows taskbar, and focus that follows the mouse.
 
 ```toml
 [general]
