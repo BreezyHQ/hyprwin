@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
 
 - Workspaces for AI agents. `hyprwin mcp` is an MCP server (stdio) with tools to
@@ -22,8 +24,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- Much lighter: with two bars, about a third of the CPU time and of the memory
-  it took before.
+- **gromak is now called hyprwin.** The config folder is copied to
+  `%USERPROFILE%\.config\hyprwin` and the data in `%LOCALAPPDATA%\gromak`
+  moves to `%LOCALAPPDATA%\hyprwin` on the first start. The installer replaces
+  an installed gromak, and the two never run at the same time. The MCP tools
+  are now `hyprwin_*`, so agents need the server added again under its new
+  path. The repository is now
+  [BreezyHQ/hyprwin](https://github.com/BreezyHQ/hyprwin).
+- Much lighter: with two bars, about a third of the memory it took before, and
+  about a third of the CPU time while idle. Moving the mouse costs about as
+  much as it did.
   - The bar, launcher and popups are drawn in software. That is faster at these
     sizes, and the graphics driver is no longer loaded into hyprwin.
   - The bar keeps its text layouts, repaints only the widget groups that
@@ -34,14 +44,8 @@ All notable changes to this project are documented here. The format follows
   - Custom widgets sleep until their next run.
 - The launcher loads app icons in the background, so it no longer stalls when it
   first opens or when typing brings up new apps.
-
-- **gromak is now called hyprwin.** The config folder is copied to
-  `%USERPROFILE%\.config\hyprwin` and the data in `%LOCALAPPDATA%\gromak`
-  moves to `%LOCALAPPDATA%\hyprwin` on the first start. The installer replaces
-  an installed gromak, and the two never run at the same time. The MCP tools
-  are now `hyprwin_*`, so agents need the server added again under its new
-  path. The repository is now
-  [BreezyHQ/hyprwin](https://github.com/BreezyHQ/hyprwin).
+- GIF previews in the launcher are kept at the size they are shown, about 10 KB
+  each instead of 1.2 MB, and look smoother.
 - Rounded corners are the default again: `corner_radius = 8` for the bar,
   panels and launcher, and `decoration.square_corners = false` for windows.
   Set `corner_radius = 0` and `square_corners = true` for the sharp look.
@@ -171,6 +175,7 @@ All notable changes to this project are documented here. The format follows
 - gromak crashed on exit (after its cleanup had run) because graphics
   objects were released during process teardown.
 
-[Unreleased]: https://github.com/BreezyHQ/hyprwin/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/BreezyHQ/hyprwin/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/BreezyHQ/hyprwin/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/BreezyHQ/hyprwin/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/BreezyHQ/hyprwin/releases/tag/v0.1.0
