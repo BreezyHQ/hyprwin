@@ -1250,7 +1250,7 @@ impl Launcher {
                     if !gfx.icons.contains_key(&key) {
                         let poster = orc::poster_path(gif, style);
                         if poster.exists() {
-                            let bitmap = crate::gfx::file_bitmap(f, &gfx.target, &poster);
+                            let bitmap = crate::gfx::file_bitmap(f, &gfx.target, &poster, thumb as u32);
                             gfx.icons.insert(key.clone(), bitmap);
                         } else {
                             orc::ensure_poster(gif, style, redraw_launcher);

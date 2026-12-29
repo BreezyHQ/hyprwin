@@ -18,7 +18,7 @@ window, and nothing else.
 > **hyprwin used to be called gromak.** Your config and data move over by
 > themselves; see [Upgrading from gromak](#upgrading-from-gromak).
 
-> **Status:** early (v0.2). It is usable day to day, but expect rough edges.
+> **Status:** early (v0.3). It is usable day to day, but expect rough edges.
 > If hyprwin ever exits unexpectedly, run `hyprwin --restore` to bring back
 > windows that were on hidden workspaces and turn Windows Snap back on.
 
@@ -78,7 +78,7 @@ few times:
 |---|---|
 | RAM (private) | ~18 MB (~13 MB before the launcher is first used) |
 | RAM (working set) | ~65 MB (~35 MB before the launcher is first used) |
-| CPU | ~0.02% when idle, nearly all of it for the live CPU and memory widgets |
+| CPU | ~0.03% when idle, mostly for the live CPU and memory widgets; ~0.13% while the mouse moves |
 | Executable | ~2.5 MB |
 
 The working set is mostly Windows' own libraries, shared with other programs;

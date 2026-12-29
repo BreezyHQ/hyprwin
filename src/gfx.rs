@@ -498,17 +498,25 @@ pub unsafe fn text_format_from_file(
     Ok(format)
 }
 
-/// Decodes an image file (PNG, JPEG, …) into a Direct2D bitmap.
-pub unsafe fn file_bitmap(f: &Factories, target: &ID2D1RenderTarget, path: &std::path::Path) -> Option<ID2D1Bitmap> {
+/// Decodes an image file (PNG, JPEG, …) into a Direct2D bitmap of `px`×`px`
+/// pixels. Only that size stays in memory, not the whole image.
+pub unsafe fn file_bitmap(
+    f: &Factories,
+    target: &ID2D1RenderTarget,
+    path: &std::path::Path,
+    px: u32,
+) -> Option<ID2D1Bitmap> {
     use windows::Win32::Foundation::GENERIC_READ;
-    use windows::Win32::Graphics::Imaging::WICDecodeMetadataCacheOnDemand;
+    use windows::Win32::Graphics::Imaging::{WICBitmapInterpolationModeFant, WICDecodeMetadataCacheOnDemand};
     let wic = &f.wic;
     let name = wide(&path.to_string_lossy());
     let decoder = wic
         .CreateDecoderFromFilename(PCWSTR(name.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
         .ok()?;
     let frame = decoder.GetFrame(0).ok()?;
-    d2d_bitmap(wic, target, &frame.into())
+    let scaler = wic.CreateBitmapScaler().ok()?;
+    scaler.Initialize(&frame, px, px, WICBitmapInterpolationModeFant).ok()?;
+    d2d_bitmap(wic, target, &scaler.into())
 }
 
 /// Goeist and Goeist Mono, built into hyprwin (SIL Open Font License, see
