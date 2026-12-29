@@ -21,7 +21,6 @@ mod fuzzy;
 mod gfx;
 mod icons;
 mod keyboard;
-mod klipy;
 mod launcher;
 mod layout;
 mod mcp;

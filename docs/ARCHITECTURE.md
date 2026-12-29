@@ -29,7 +29,6 @@ ordinary `SetWindowPos` / `ShowWindow` calls.
 | `src/fuzzy.rs` | Fuzzy matching and scoring for the launcher. Pure, unit-tested. |
 | `src/calc.rs` | The launcher's calculator: a small expression evaluator. Pure, unit-tested. |
 | `src/emoji.rs` | The emoji list and search for the launcher's picker. |
-| `src/klipy.rs` | KLIPY GIF search over WinHTTP, kept in memory only. |
 | `src/orc.rs` | The orc.pictures catalog client: fetching, validation, search and the download cache. |
 | `src/power.rs` | Power and session actions for the launcher (lock, sleep, hibernate, sign out, restart, shut down). |
 | `src/gfx.rs` | Shared Direct2D / DirectWrite / WIC plumbing for the bar and the launcher. |
@@ -204,16 +203,6 @@ fetched in the background as rows become visible, and the launcher redraws
 when each one arrives. A chosen GIF is put on the clipboard as `CF_HDROP`
 and pasted with a synthesized Ctrl+V into the window that had focus before
 the launcher opened.
-
-### KLIPY
-
-`src/klipy.rs` searches KLIPY with the user's own key, once typing has paused
-for 400 ms, because a test key only allows 100 requests an hour. KLIPY's terms
-ask apps not to keep copies of its media. So requests go through WinHTTP into
-memory, never to a file, everything is dropped when the launcher closes, and
-what gets pasted is the GIF's link. Only `https` addresses under `klipy.com`
-are loaded. The key is part of the request address, so addresses are never
-logged.
 
 ## Animations
 

@@ -6,12 +6,6 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Added
-
-- Search all of [KLIPY](https://klipy.com)'s GIFs in the launcher, next to the
-  orc.pictures ones: press Ctrl+S in the GIF picker. Needs your own free key
-  (`[launcher] klipy_key`). `gif_style = "klipy"` shows them first.
-
 ### Changed
 
 - Moving the mouse costs less CPU, above all with a fast gaming mouse: focus

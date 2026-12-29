@@ -43,8 +43,7 @@ window, and nothing else.
   installed app (desktop and Store), real icons, fuzzy matching and
   most-used-first ranking. If nothing matches, Enter runs what you typed.
   It also has a calculator, an emoji picker (`:`) and an
-  GIF picker (`gif `) for [orc.pictures](https://orc.pictures) and
-  [KLIPY](https://klipy.com).
+  [orc.pictures](https://orc.pictures) GIF picker (`gif `).
 - **Flat, modular bar.** One slim strip along the top of each monitor (or
   floating islands with `style = "islands"`) built from widgets you place
   yourself, like waybar's modules: workspaces, the focused window, clock, Wi-Fi,
@@ -331,7 +330,7 @@ emoji_font = "fonts/Twemoji.Mozilla.ttf"   # relative to the config folder
 Download `Twemoji.Mozilla.ttf` from
 [mozilla/twemoji-colr](https://github.com/mozilla/twemoji-colr/releases).
 
-#### GIF picker
+#### GIF picker (orc.pictures)
 
 ![The orc.pictures GIF picker](docs/screenshots/launcher-gifs.png)
 
@@ -339,10 +338,9 @@ Type `gif ` followed by a search, such as `gif angry` or `gif fire`, to
 browse the [orc.pictures](https://orc.pictures) reaction-GIF catalog, with
 thumbnails. **Enter** pastes the GIF into the window you were using.
 **Shift+Enter** copies its link instead.
-Every GIF comes in two styles, orc and Videorc, and there is a third choice:
-all kinds of GIFs from [KLIPY](#all-kinds-of-gifs-klipy). Press **Ctrl+S** in
-the picker to switch between them, and set the default with `[launcher]
-gif_style = "orc"`, `"videorc"` or `"klipy"`.
+Every GIF comes in two styles, orc and Videorc. Press **Ctrl+S** in the picker
+to switch between them, and set the default with `[launcher] gif_style =
+"orc"` or `"videorc"`.
 
 The GIF goes on the clipboard as a file, the same way Explorer copies one,
 so it stays animated when pasted into Discord, Slack, a browser upload field
@@ -351,28 +349,6 @@ or a folder. The catalog, thumbnails and GIFs are cached in
 is refreshed every six hours. GIFs are made by
 [OrcDev](https://orcdev.com) and fetched from the public site; hyprwin does
 not bundle any of them.
-
-##### All kinds of GIFs (KLIPY)
-
-[KLIPY](https://klipy.com) has GIFs for everything, and needs your own free
-API key:
-
-1. Sign up at [partner.klipy.com](https://partner.klipy.com) and create a key
-   under API Keys. A new key is good for 100 searches an hour; you can ask for
-   more there.
-2. Put it in `hyprwin.toml`:
-
-   ```toml
-   [launcher]
-   klipy_key = "your-key"
-   gif_style = "klipy"   # optional: show KLIPY first
-   ```
-
-Type `gif ` for what is trending, or `gif cat` to search. **Enter** pastes the
-GIF's link, which chat apps such as Discord show as the GIF, and
-**Shift+Enter** copies it. KLIPY does not allow keeping copies of its GIFs, so
-nothing is saved to disk. What you search for is sent to KLIPY, only while you
-use this picker. Remove the key before you share your config.
 
 ### Theme
 

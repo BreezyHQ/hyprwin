@@ -29,9 +29,9 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICBitmapDecoder, IWICBitmapSource,
-    IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
-    WICBitmapPaletteTypeMedianCut, WICBitmapUsePremultipliedAlpha, WICRect,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICBitmapSource, IWICImagingFactory,
+    WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut, WICBitmapUsePremultipliedAlpha,
+    WICRect,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
@@ -498,8 +498,8 @@ pub unsafe fn text_format_from_file(
     Ok(format)
 }
 
-/// Decodes an image file (PNG, JPEG, …) into a Direct2D bitmap, see
-/// [`thumbnail`].
+/// Decodes an image file (PNG, JPEG, …) into a Direct2D bitmap of `px`×`px`
+/// pixels. Only that size stays in memory, not the whole image.
 pub unsafe fn file_bitmap(
     f: &Factories,
     target: &ID2D1RenderTarget,
@@ -507,44 +507,16 @@ pub unsafe fn file_bitmap(
     px: u32,
 ) -> Option<ID2D1Bitmap> {
     use windows::Win32::Foundation::GENERIC_READ;
-    use windows::Win32::Graphics::Imaging::WICDecodeMetadataCacheOnDemand;
+    use windows::Win32::Graphics::Imaging::{WICBitmapInterpolationModeFant, WICDecodeMetadataCacheOnDemand};
+    let wic = &f.wic;
     let name = wide(&path.to_string_lossy());
-    let decoder = f
-        .wic
+    let decoder = wic
         .CreateDecoderFromFilename(PCWSTR(name.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
         .ok()?;
-    thumbnail(f, target, &decoder, px)
-}
-
-/// Like [`file_bitmap`], for an image file that is in memory.
-pub unsafe fn memory_bitmap(f: &Factories, target: &ID2D1RenderTarget, image: &[u8], px: u32) -> Option<ID2D1Bitmap> {
-    use windows::Win32::Graphics::Imaging::WICDecodeMetadataCacheOnDemand;
-    let stream = f.wic.CreateStream().ok()?;
-    stream.InitializeFromMemory(image).ok()?;
-    let decoder = f.wic.CreateDecoderFromStream(&stream, null(), WICDecodeMetadataCacheOnDemand).ok()?;
-    thumbnail(f, target, &decoder, px)
-}
-
-/// The middle of an image's first frame, as a square of `px`×`px` pixels.
-/// Only that stays in memory, not the whole image.
-unsafe fn thumbnail(
-    f: &Factories,
-    target: &ID2D1RenderTarget,
-    decoder: &IWICBitmapDecoder,
-    px: u32,
-) -> Option<ID2D1Bitmap> {
     let frame = decoder.GetFrame(0).ok()?;
-    let (mut w, mut h) = (0, 0);
-    frame.GetSize(&mut w, &mut h).ok()?;
-    let side = w.min(h).max(1) as f32;
-    let scaled = |length: u32| ((length as f32 * px as f32 / side).round() as u32).max(px);
-    let (w, h) = (scaled(w), scaled(h));
-    let scaler = f.wic.CreateBitmapScaler().ok()?;
-    scaler.Initialize(&frame, w, h, WICBitmapInterpolationModeFant).ok()?;
-    let clipper = f.wic.CreateBitmapClipper().ok()?;
-    let middle = WICRect { X: (w - px) as i32 / 2, Y: (h - px) as i32 / 2, Width: px as i32, Height: px as i32 };
-    clipper.Initialize(&scaler, &middle).ok()?;
-    d2d_bitmap(&f.wic, target, &clipper.into())
+    let scaler = wic.CreateBitmapScaler().ok()?;
+    scaler.Initialize(&frame, px, px, WICBitmapInterpolationModeFant).ok()?;
+    d2d_bitmap(wic, target, &scaler.into())
 }
 
 /// Goeist and Goeist Mono, built into hyprwin (SIL Open Font License, see

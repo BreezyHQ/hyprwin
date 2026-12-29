@@ -1303,7 +1303,6 @@ impl Wm {
             scale: self.monitors[mi].info.scale,
             emoji_font: self.cfg.launcher.emoji_font_source(),
             gif_style: self.cfg.launcher.gif_style,
-            klipy_key: self.cfg.launcher.klipy_key.trim().to_string(),
         };
         launcher::toggle(self.base_rect(mi), style);
     }
