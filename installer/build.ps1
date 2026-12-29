@@ -11,6 +11,9 @@ Set-Location $root
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 Write-Host "hyprwin $version"
 
+# Panic messages name source files; keep this PC's folders out of them.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$root=hyprwin") -join [char]0x1f
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 $exe = Join-Path $root 'target\release\hyprwin.exe'
