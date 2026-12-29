@@ -2,21 +2,24 @@
 //! and handles mouse-wheel bindings such as `mod+wheeldown`.
 //!
 //! The hook runs on its own thread so it can never slow down the pointer.
-//! It does no work beyond noting that the mouse moved: movements are
-//! coalesced into at most one pending `WM_APP_MOUSE` message, and the window
-//! manager reads the current cursor position when it handles it.
+//! It does no work beyond noting that the mouse moved. A gaming mouse moves
+//! up to 8000 times a second, so the window manager hears about it once per
+//! [`REPORT_EVERY`] at most (`WM_APP_MOUSE`), always including the last
+//! movement, and reads the current pointer position then.
 
 use crate::config::{MOD_ALT, MOD_WIN, VK_WHEEL_DOWN, VK_WHEEL_UP};
+use std::cell::Cell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, MSG,
-    MSLLHOOKSTRUCT, WHEEL_DELTA, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    CallNextHookEx, GetMessageW, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
+    HC_ACTION, MSG, MSLLHOOKSTRUCT, WHEEL_DELTA, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
 };
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -55,6 +58,50 @@ pub fn set_wheel_binds(binds: Vec<WheelBind>) {
     *WHEEL_BINDS.lock().unwrap_or_else(|e| e.into_inner()) = binds;
 }
 
+/// How often the window manager hears about movement: about once per frame.
+const REPORT_EVERY: Duration = Duration::from_millis(16);
+
+thread_local! {
+    /// When the hook thread last reported a movement.
+    static REPORTED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The hook thread's timer for movement not reported yet (0 = none).
+    static REPORT_TIMER: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Reports a movement now, or shortly if the last report was just now.
+unsafe fn moved() {
+    if REPORT_TIMER.get() != 0 {
+        return;
+    }
+    let since = REPORTED.get().map_or(REPORT_EVERY, |at| at.elapsed());
+    if let Some(wait) = REPORT_EVERY.checked_sub(since).filter(|wait| !wait.is_zero()) {
+        REPORT_TIMER.set(SetTimer(null_mut(), 0, wait.as_millis() as u32 + 1, None));
+        if REPORT_TIMER.get() != 0 {
+            return;
+        }
+    }
+    report();
+}
+
+fn report() {
+    REPORTED.set(Some(Instant::now()));
+    if !PENDING.swap(true, Ordering::Relaxed) {
+        crate::post_to_ctrl(crate::WM_APP_MOUSE, 0, 0);
+    }
+}
+
+/// Handles a message of the hook thread.
+unsafe fn on_thread_message(msg: &MSG) {
+    match msg.message {
+        WM_MASK => crate::win::mask_menu_key(),
+        WM_TIMER if msg.wParam == REPORT_TIMER.get() => {
+            KillTimer(null_mut(), REPORT_TIMER.replace(0));
+            report();
+        }
+        _ => {}
+    }
+}
+
 /// Turns movement reporting on or off (follows `focus_follows_mouse`).
 pub fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
@@ -77,9 +124,7 @@ pub fn start() {
         }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_MASK {
-                crate::win::mask_menu_key();
-            }
+            on_thread_message(&msg);
         }
         UnhookWindowsHookEx(hook);
     });
@@ -111,12 +156,8 @@ unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
             crate::post_to_ctrl(crate::WM_APP_DRAG, DRAG_PHASE_MOVE, 0);
         }
     }
-    if code == HC_ACTION as i32
-        && wp as u32 == WM_MOUSEMOVE
-        && ENABLED.load(Ordering::Relaxed)
-        && !PENDING.swap(true, Ordering::Relaxed)
-    {
-        crate::post_to_ctrl(crate::WM_APP_MOUSE, 0, 0);
+    if code == HC_ACTION as i32 && wp as u32 == WM_MOUSEMOVE && ENABLED.load(Ordering::Relaxed) {
+        moved();
     }
     CallNextHookEx(null_mut(), code, wp, lp)
 }
@@ -232,5 +273,55 @@ unsafe fn handle_drag(msg: u32, lp: LPARAM) -> bool {
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_ctrl_window;
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, PeekMessageW, PM_REMOVE};
+
+    /// Handles what is queued on this thread, which plays both the hook
+    /// thread and the window manager. Returns the positions seen.
+    unsafe fn drain(seen: &mut Vec<(i32, i32)>) {
+        let mut msg: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if msg.message == crate::WM_APP_MOUSE {
+                handled();
+                seen.push(last_pos());
+            } else {
+                on_thread_message(&msg);
+            }
+        }
+    }
+
+    #[test]
+    fn reports_movement_once_per_frame_and_never_loses_the_last() {
+        unsafe {
+            let ctrl = test_ctrl_window();
+            set_enabled(true);
+            let mut seen = Vec::new();
+            let start = Instant::now();
+            let mut x = 0;
+            while start.elapsed() < Duration::from_millis(200) {
+                x += 1;
+                let info = MSLLHOOKSTRUCT { pt: POINT { x, y: 7 }, ..std::mem::zeroed() };
+                hook_proc(HC_ACTION as i32, WM_MOUSEMOVE as usize, &info as *const _ as LPARAM);
+                drain(&mut seen);
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            let most = start.elapsed().as_millis() as usize / 16 + 2;
+            // The first movement is reported at once.
+            assert_eq!(seen.first(), Some(&(1, 7)));
+            assert!(seen.len() <= most, "{} reports, expected at most {most}", seen.len());
+            // Once the mouse stops, its final position still arrives.
+            std::thread::sleep(Duration::from_millis(60));
+            drain(&mut seen);
+            assert_eq!(seen.last(), Some(&(x, 7)));
+            set_enabled(false);
+            DestroyWindow(ctrl);
+        }
     }
 }

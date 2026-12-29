@@ -39,7 +39,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use windows::core::{IUnknown, Interface, PCWSTR, PWSTR};
+use windows::core::{IUnknown, Interface, HSTRING, PWSTR};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1SolidColorBrush, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
@@ -49,8 +49,9 @@ use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_FONT_WEIGH
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItemImageFactory,
-    SHCreateItemFromParsingName, SHGetKnownFolderItem, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY,
-    SIGDN_PARENTRELATIVEPARSING, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    SHCreateItemFromParsingName, SHGetIDListFromObject, SHGetKnownFolderItem, ShellExecuteExW, KF_FLAG_DEFAULT,
+    SEE_MASK_IDLIST, SHELLEXECUTEINFOW, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, SIIGBF_BIGGERSIZEOK,
+    SIIGBF_ICONONLY,
 };
 use windows_numerics::Vector2;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -58,7 +59,6 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_TAB, VK_UP,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "hyprwin_launcher";
@@ -368,10 +368,14 @@ fn load_icons() {
     }
 }
 
+/// An app's name in the shell.
+fn app_path(target: &str) -> HSTRING {
+    format!("shell:AppsFolder\\{target}").into()
+}
+
 /// Extracts an app's icon from the shell at `px` pixels.
 unsafe fn app_icon(app: &str, px: i32) -> Option<OwnedBitmap> {
-    let path = wide(&format!("shell:AppsFolder\\{app}"));
-    let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
+    let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&app_path(app), None).ok()?;
     let size = windows::Win32::Foundation::SIZE { cx: px, cy: px };
     let bitmap = factory.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
     Some(OwnedBitmap(bitmap.0 as isize))
@@ -542,6 +546,23 @@ fn close(restore_focus: bool) {
     }
 }
 
+/// Opens an app from `shell:AppsFolder`. Must run on a COM thread.
+unsafe fn open_app(target: &str) -> windows::core::Result<()> {
+    let item: IShellItem = SHCreateItemFromParsingName(&app_path(target), None)?;
+    let id_list = SHGetIDListFromObject(&item)?;
+    // The item itself, not its name: given a "shell:" name, Windows leaves
+    // about 30 handles open in hyprwin every time.
+    let result = ShellExecuteExW(&mut SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_IDLIST,
+        lpIDList: id_list.cast(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    });
+    CoTaskMemFree(Some(id_list.cast()));
+    result
+}
+
 fn launch(app: Option<App>, command: Option<String>) {
     close(false);
     if let Some(app) = app {
@@ -549,13 +570,9 @@ fn launch(app: Option<App>, command: Option<String>) {
             *l.history.entry(app.target.clone()).or_insert(0) += 1;
             save_history(&l.history);
         });
-        let path = wide(&format!("shell:AppsFolder\\{}", app.target));
-        let verb = wide("open");
-        let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), path.as_ptr(), null(), null(), SW_SHOWNORMAL) };
-        if result as isize > 32 {
-            info!("launcher: opened {} ({})", app.name, app.target);
-        } else {
-            warn!("launcher: could not open {} ({}): code {}", app.name, app.target, result as isize);
+        match unsafe { open_app(&app.target) } {
+            Ok(()) => info!("launcher: opened {} ({})", app.name, app.target),
+            Err(e) => warn!("launcher: could not open {} ({}): {e}", app.name, app.target),
         }
     } else if let Some(command) = command {
         match win::run_command(&command) {
