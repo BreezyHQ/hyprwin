@@ -21,6 +21,7 @@ mod fuzzy;
 mod gfx;
 mod icons;
 mod keyboard;
+mod klipy;
 mod launcher;
 mod layout;
 mod mcp;
@@ -102,6 +103,17 @@ pub fn post_to_ctrl(msg: u32, wparam: usize, lparam: isize) {
     if ctrl != 0 {
         unsafe { PostMessageW(ctrl as HWND, msg, wparam, lparam) };
     }
+}
+
+/// Makes a message-only window of this thread the control window.
+#[cfg(test)]
+fn test_ctrl_window() -> HWND {
+    use windows_sys::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
+    let class = win::wide("STATIC");
+    let (parent, none) = (HWND_MESSAGE, null_mut());
+    let hwnd = unsafe { CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, parent, none, none, null()) };
+    CTRL_HWND.store(hwnd as isize, Ordering::Relaxed);
+    hwnd
 }
 
 /// Like [`post_to_ctrl`], but reports whether the message was posted.

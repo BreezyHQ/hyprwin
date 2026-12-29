@@ -135,9 +135,13 @@ workspace_slide = true
 # https://github.com/mozilla/twemoji-colr/releases into a "fonts" folder
 # next to this file and set: emoji_font = "fonts/Twemoji.Mozilla.ttf"
 emoji_font = "Segoe UI Emoji"
-# Default style for the orc.pictures GIF picker (type "gif " in the launcher):
-# "orc" or "videorc". Ctrl+S switches between them while the picker is open.
+# What the GIF picker (type "gif " in the launcher) shows first: "orc" or
+# "videorc" (orc.pictures in its two styles), or "klipy" (all kinds of GIFs).
+# Ctrl+S switches between them while the picker is open.
 gif_style = "orc"
+# Your KLIPY API key, free at https://partner.klipy.com. Remove it before you
+# share this file.
+klipy_key = ""
 
 # Window rules. A rule matches on any combination of `exe`, `class` and
 # `title` (case-insensitive; `title` matches a substring), and can make a

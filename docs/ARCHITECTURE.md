@@ -29,6 +29,7 @@ ordinary `SetWindowPos` / `ShowWindow` calls.
 | `src/fuzzy.rs` | Fuzzy matching and scoring for the launcher. Pure, unit-tested. |
 | `src/calc.rs` | The launcher's calculator: a small expression evaluator. Pure, unit-tested. |
 | `src/emoji.rs` | The emoji list and search for the launcher's picker. |
+| `src/klipy.rs` | KLIPY GIF search over WinHTTP, kept in memory only. |
 | `src/orc.rs` | The orc.pictures catalog client: fetching, validation, search and the download cache. |
 | `src/power.rs` | Power and session actions for the launcher (lock, sleep, hibernate, sign out, restart, shut down). |
 | `src/gfx.rs` | Shared Direct2D / DirectWrite / WIC plumbing for the bar and the launcher. |
@@ -161,10 +162,11 @@ wheel event with a bound modifier combination held is swallowed. Small
 precision-touchpad deltas are accumulated into whole notches, and the
 Win/Alt release is masked like a keyboard binding.
 
-For pointer movement, The hook does
-no work beyond noting that the pointer moved. An atomic flag coalesces
-movement into at most one queued `WM_APP_MOUSE` message, so a 1000 Hz mouse
-costs the window manager one cheap check per message-loop turn, not a thousand.
+For pointer movement, the hook only notes the new position. It posts
+`WM_APP_MOUSE` for the first movement at once, then at most every 16 ms, so a
+1000 Hz mouse wakes the window manager about once per frame. A timer on the
+hook thread reports the movement in between, so the final position always
+arrives.
 `Wm::on_mouse_move` reads the cursor position, finds the root window under it
 and focuses it if it is a managed window on a visible workspace. Nothing
 happens while a mouse button is held. Keyboard-driven focus changes move the
@@ -202,6 +204,16 @@ fetched in the background as rows become visible, and the launcher redraws
 when each one arrives. A chosen GIF is put on the clipboard as `CF_HDROP`
 and pasted with a synthesized Ctrl+V into the window that had focus before
 the launcher opened.
+
+### KLIPY
+
+`src/klipy.rs` searches KLIPY with the user's own key, once typing has paused
+for 400 ms, because a test key only allows 100 requests an hour. KLIPY's terms
+ask apps not to keep copies of its media. So requests go through WinHTTP into
+memory, never to a file, everything is dropped when the launcher closes, and
+what gets pasted is the GIF's link. Only `https` addresses under `klipy.com`
+are loaded. The key is part of the request address, so addresses are never
+logged.
 
 ## Animations
 

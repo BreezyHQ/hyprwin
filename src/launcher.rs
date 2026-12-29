@@ -26,6 +26,7 @@ use crate::config::{FontSource, GifStyle};
 use crate::emoji::{self, Emoji};
 use crate::fuzzy;
 use crate::gfx::{hbitmap_bitmap, label, rgba, rounded, Factories, Surface};
+use crate::klipy;
 use crate::layout::Rect;
 use crate::orc;
 use crate::power::{self, PowerAction};
@@ -39,7 +40,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use windows::core::{IUnknown, Interface, PCWSTR, PWSTR};
+use windows::core::{IUnknown, Interface, HSTRING, PWSTR};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1SolidColorBrush, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
@@ -49,8 +50,9 @@ use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_FONT_WEIGH
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItemImageFactory,
-    SHCreateItemFromParsingName, SHGetKnownFolderItem, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY,
-    SIGDN_PARENTRELATIVEPARSING, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    SHCreateItemFromParsingName, SHGetIDListFromObject, SHGetKnownFolderItem, ShellExecuteExW, KF_FLAG_DEFAULT,
+    SEE_MASK_IDLIST, SHELLEXECUTEINFOW, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, SIIGBF_BIGGERSIZEOK,
+    SIIGBF_ICONONLY,
 };
 use windows_numerics::Vector2;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -58,7 +60,6 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_TAB, VK_UP,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "hyprwin_launcher";
@@ -73,6 +74,8 @@ const ANIM_TIMER: usize = 2;
 /// Length of the fade-and-slide when the launcher opens.
 const OPEN_ANIMATION: Duration = Duration::from_millis(200);
 const CARET_BLINK_MS: u32 = 530;
+/// What the names of KLIPY previews among the icons start with.
+const KLIPY_ICON: &str = "klipy:";
 /// Posted to the launcher window when a background re-index finishes.
 const WM_APPS_INDEXED: u32 = WM_APP + 60;
 /// Posted when a thumbnail finished downloading: redraw only, keep the list.
@@ -104,8 +107,9 @@ pub struct Style {
     pub font_px: f32,
     pub scale: f32,
     pub emoji_font: FontSource,
-    /// The configured default orc.pictures style.
+    /// The GIFs shown first.
     pub gif_style: GifStyle,
+    pub klipy_key: String,
 }
 
 /// Device-dependent resources.
@@ -130,6 +134,8 @@ enum Row {
     Emoji(&'static Emoji, fuzzy::Match),
     /// An orc.pictures GIF (index into `Launcher::gifs`).
     Gif(usize, fuzzy::Match),
+    /// A GIF from KLIPY.
+    Klipy(klipy::Gif),
     /// Lock, sleep, restart, shut down, ...
     Power(PowerAction, fuzzy::Match),
     App(usize, fuzzy::Match),
@@ -151,7 +157,7 @@ struct Launcher {
     gifs: Vec<orc::Gif>,
     /// The query starts with "gif ": results are GIFs (taller rows).
     gif_mode: bool,
-    /// orc.pictures style in use (Ctrl+S toggles it while the picker is open).
+    /// Which GIFs to show (Ctrl+S goes to the next while the picker is open).
     gif_style: GifStyle,
     /// The configured style `gif_style` was last reset from.
     gif_style_config: GifStyle,
@@ -368,10 +374,14 @@ fn load_icons() {
     }
 }
 
+/// An app's name in the shell.
+fn app_path(target: &str) -> HSTRING {
+    format!("shell:AppsFolder\\{target}").into()
+}
+
 /// Extracts an app's icon from the shell at `px` pixels.
 unsafe fn app_icon(app: &str, px: i32) -> Option<OwnedBitmap> {
-    let path = wide(&format!("shell:AppsFolder\\{app}"));
-    let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
+    let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&app_path(app), None).ok()?;
     let size = windows::Win32::Foundation::SIZE { cx: px, cy: px };
     let bitmap = factory.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
     Some(OwnedBitmap(bitmap.0 as isize))
@@ -529,6 +539,10 @@ fn close(restore_focus: bool) {
     let previous = with_state(|l| {
         // Megabytes, and quick to make again.
         l.surface = None;
+        if let Some(gfx) = &mut l.gfx {
+            gfx.icons.retain(|key, _| !key.starts_with(KLIPY_ICON));
+        }
+        klipy::clear();
         l.previous_foreground
     })
     .unwrap_or(0);
@@ -542,6 +556,23 @@ fn close(restore_focus: bool) {
     }
 }
 
+/// Opens an app from `shell:AppsFolder`. Must run on a COM thread.
+unsafe fn open_app(target: &str) -> windows::core::Result<()> {
+    let item: IShellItem = SHCreateItemFromParsingName(&app_path(target), None)?;
+    let id_list = SHGetIDListFromObject(&item)?;
+    // The item itself, not its name: given a "shell:" name, Windows leaves
+    // about 30 handles open in hyprwin every time.
+    let result = ShellExecuteExW(&mut SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_IDLIST,
+        lpIDList: id_list.cast(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    });
+    CoTaskMemFree(Some(id_list.cast()));
+    result
+}
+
 fn launch(app: Option<App>, command: Option<String>) {
     close(false);
     if let Some(app) = app {
@@ -549,13 +580,9 @@ fn launch(app: Option<App>, command: Option<String>) {
             *l.history.entry(app.target.clone()).or_insert(0) += 1;
             save_history(&l.history);
         });
-        let path = wide(&format!("shell:AppsFolder\\{}", app.target));
-        let verb = wide("open");
-        let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), path.as_ptr(), null(), null(), SW_SHOWNORMAL) };
-        if result as isize > 32 {
-            info!("launcher: opened {} ({})", app.name, app.target);
-        } else {
-            warn!("launcher: could not open {} ({}): code {}", app.name, app.target, result as isize);
+        match unsafe { open_app(&app.target) } {
+            Ok(()) => info!("launcher: opened {} ({})", app.name, app.target),
+            Err(e) => warn!("launcher: could not open {} ({}): {e}", app.name, app.target),
         }
     } else if let Some(command) = command {
         match win::run_command(&command) {
@@ -617,6 +644,19 @@ fn run(action: Action) {
     }
 }
 
+/// The rows for a KLIPY search.
+fn klipy_rows(key: &str, search: &str) -> Vec<Row> {
+    if key.is_empty() {
+        return vec![Row::Message("Set klipy_key in hyprwin.toml (free at partner.klipy.com)")];
+    }
+    match klipy::search(key, search, notify_launcher) {
+        None => vec![Row::Message("Searching KLIPY…")],
+        Some(Err(problem)) => vec![Row::Message(problem)],
+        Some(Ok(gifs)) if gifs.is_empty() => vec![Row::Message("No GIFs found")],
+        Some(Ok(gifs)) => gifs.into_iter().map(Row::Klipy).collect(),
+    }
+}
+
 // ----- state ----------------------------------------------------------------
 
 impl Launcher {
@@ -625,11 +665,15 @@ impl Launcher {
         self.scroll = 0;
         self.armed = None;
         let query = self.query.trim();
-        // "gif ..." searches orc.pictures.
+        // "gif ..." searches orc.pictures or KLIPY.
         let lower = query.to_lowercase();
         self.gif_mode = lower.starts_with("gif ") || lower == "gif";
         if self.gif_mode {
             let search = query.get(3..).unwrap_or("").trim();
+            if self.gif_style == GifStyle::Klipy {
+                self.rows = klipy_rows(self.style.as_ref().map_or("", |s| &s.klipy_key), search);
+                return;
+            }
             self.gifs = orc::catalog();
             orc::refresh_catalog(notify_launcher);
             self.rows =
@@ -690,6 +734,7 @@ impl Launcher {
             Row::Calc(_) => "calc".into(),
             Row::Emoji(e, _) => format!("emoji:{}", e.glyph),
             Row::Gif(i, _) => format!("gif:{}", self.gifs[*i].slug),
+            Row::Klipy(gif) => format!("klipy:{}", gif.slug),
             Row::Power(a, _) => format!("power:{}", a.name()),
             Row::App(i, _) => format!("app:{}", self.apps[*i].target),
             Row::Run(cmd) => format!("run:{cmd}"),
@@ -719,6 +764,7 @@ impl Launcher {
             Some(Row::Calc(value)) => Action::Copy(value.clone()),
             Some(Row::Emoji(e, _)) => Action::Type(e.glyph.to_string()),
             Some(Row::Gif(i, _)) => Action::PasteGif(self.gifs[*i].clone(), self.gif_style),
+            Some(Row::Klipy(gif)) => Action::Type(gif.link.clone()),
             Some(Row::Power(action, _)) => {
                 let action = *action;
                 // Shutting down and friends need a second Enter.
@@ -791,6 +837,9 @@ impl Launcher {
                 if let (true, Some(Row::Gif(i, _))) = (shift, self.rows.get(self.selected)) {
                     return Action::Copy(orc::gif_url(&self.gifs[*i], self.gif_style));
                 }
+                if let (true, Some(Row::Klipy(gif))) = (shift, self.rows.get(self.selected)) {
+                    return Action::Copy(gif.link.clone());
+                }
                 return self.activate(self.selected);
             }
             VK_DOWN => 1,
@@ -805,7 +854,8 @@ impl Launcher {
             VK_NEXT => MAX_ROWS as isize,
             VK_PRIOR => -(MAX_ROWS as isize),
             v if ctrl && v == b'S' as u16 && self.gif_mode => {
-                self.gif_style = self.gif_style.toggled();
+                self.gif_style = self.gif_style.next();
+                self.refilter();
                 return Action::Render;
             }
             v if ctrl && (v == b'J' as u16 || v == b'N' as u16) => 1,
@@ -1084,9 +1134,14 @@ impl Launcher {
         );
         let text_x = m + pad + 46.0 * s;
         let mut text_w = w - (text_x - m) - pad - 16.0 * s;
-        // GIF mode: show which orc.pictures style is active.
+        // GIF mode: show which GIFs these are.
         if self.gif_mode {
-            let text = format!("{}  ·  Ctrl+S", if self.gif_style == GifStyle::Videorc { "Videorc" } else { "Orc" });
+            let name = match self.gif_style {
+                GifStyle::Orc => "Orc",
+                GifStyle::Videorc => "Videorc",
+                GifStyle::Klipy => "KLIPY",
+            };
+            let text = format!("{name}  ·  Ctrl+S");
             if let Some(style_label) = label(f, &gfx.hint, &text, text_w / 2.0, search_h) {
                 let x = m + w - pad - 16.0 * s - style_label.width;
                 brush.SetColor(&rgba(p.accent, 0.9));
@@ -1112,6 +1167,15 @@ impl Launcher {
             brush.SetColor(&rgba(p.foreground, 1.0));
             target.DrawTextLayout(query_origin, &query.layout, brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             caret_x = text_x + query.width + 1.0;
+            // KLIPY asks for this placeholder.
+            if self.gif_mode && self.gif_style == GifStyle::Klipy && self.query.trim().len() == 3 {
+                let x = text_x + query.width + 10.0 * s;
+                if let Some(placeholder) = label(f, &gfx.query, "Search KLIPY", text_x + text_w - x, search_h) {
+                    brush.SetColor(&rgba(p.foreground, 0.32));
+                    let origin = Vector2 { X: x, Y: m + pad };
+                    target.DrawTextLayout(origin, &placeholder.layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
+            }
         }
         if self.caret_on {
             let caret_h = style.font_px * 1.55;
@@ -1241,21 +1305,38 @@ impl Launcher {
                         );
                     }
                 }
-                Row::Gif(i, matched) => {
-                    let gif = &self.gifs[*i];
+                row @ (Row::Gif(..) | Row::Klipy(_)) => {
                     let thumb = (row_h - 12.0 * s).round();
                     let ty = y0 + (row_h - thumb) / 2.0;
+                    let px = thumb as u32;
                     let style = self.gif_style;
-                    let key = format!("orc:{}:{}:{}", style.name(), gif.slug, gif.asset(style).revision);
-                    if !gfx.icons.contains_key(&key) {
-                        let poster = orc::poster_path(gif, style);
-                        if poster.exists() {
-                            let bitmap = crate::gfx::file_bitmap(f, &gfx.target, &poster, thumb as u32);
-                            gfx.icons.insert(key.clone(), bitmap);
-                        } else {
-                            orc::ensure_poster(gif, style, redraw_launcher);
+                    let (title, tags, matched, action, key) = match row {
+                        Row::Gif(i, matched) => {
+                            let gif = &self.gifs[*i];
+                            let key = format!("orc:{}:{}:{}", style.name(), gif.slug, gif.asset(style).revision);
+                            if !gfx.icons.contains_key(&key) {
+                                let poster = orc::poster_path(gif, style);
+                                if poster.exists() {
+                                    let bitmap = crate::gfx::file_bitmap(f, &gfx.target, &poster, px);
+                                    gfx.icons.insert(key.clone(), bitmap);
+                                } else {
+                                    orc::ensure_poster(gif, style, redraw_launcher);
+                                }
+                            }
+                            (&gif.title, &gif.tags[..], &matched.positions[..], "Enter paste", key)
                         }
-                    }
+                        Row::Klipy(gif) => {
+                            let key = format!("{KLIPY_ICON}{}", gif.preview);
+                            if !gfx.icons.contains_key(&key) {
+                                if let Some(image) = klipy::take_preview(&gif.preview, redraw_launcher) {
+                                    let bitmap = crate::gfx::memory_bitmap(f, &gfx.target, &image, px);
+                                    gfx.icons.insert(key.clone(), bitmap);
+                                }
+                            }
+                            (&gif.title, &[][..], &[][..], "Enter paste link", key)
+                        }
+                        _ => unreachable!(),
+                    };
                     match gfx.icons.get(&key) {
                         Some(Some(bitmap)) => {
                             let dest = D2D_RECT_F { left: icon_x, top: ty, right: icon_x + thumb, bottom: ty + thumb };
@@ -1277,27 +1358,27 @@ impl Launcher {
                     }
                     let text_x = icon_x + thumb + 14.0 * s;
                     let hint = selected
-                        .then(|| label(f, &gfx.hint, "Enter paste  ·  Shift+Enter link", name_w, row_h))
+                        .then(|| label(f, &gfx.hint, &format!("{action}  ·  Shift+Enter copy link"), name_w, row_h))
                         .flatten();
                     let hint_w = hint.as_ref().map_or(0.0, |h| h.width + 16.0 * s);
                     let mut x = text_x;
-                    if let Some(title) = label(f, &gfx.item, &gif.title, right - text_x - hint_w, row_h) {
+                    if let Some(name) = label(f, &gfx.item, title, right - text_x - hint_w, row_h) {
                         let accent_effect: IUnknown = gfx.accent.cast()?;
-                        for start in utf16_offsets(&gif.title, &matched.positions) {
+                        for start in utf16_offsets(title, matched) {
                             let range = DWRITE_TEXT_RANGE { startPosition: start, length: 1 };
-                            title.layout.SetFontWeight(DWRITE_FONT_WEIGHT(600), range)?;
-                            title.layout.SetDrawingEffect(&accent_effect, range)?;
+                            name.layout.SetFontWeight(DWRITE_FONT_WEIGHT(600), range)?;
+                            name.layout.SetDrawingEffect(&accent_effect, range)?;
                         }
                         gfx.brush.SetColor(&rgba(p.foreground, text_alpha));
                         gfx.target.DrawTextLayout(
                             Vector2 { X: x, Y: y0 },
-                            &title.layout,
+                            &name.layout,
                             &gfx.brush,
                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                         );
-                        x += title.width + 12.0 * s;
+                        x += name.width + 12.0 * s;
                     }
-                    let tags = gif.tags.iter().take(4).cloned().collect::<Vec<_>>().join(" · ");
+                    let tags = tags.iter().take(4).cloned().collect::<Vec<_>>().join(" · ");
                     let tags_w = right - x - hint_w;
                     if !tags.is_empty() && tags_w > 40.0 * s {
                         if let Some(tags) = label(f, &gfx.hint, &tags, tags_w, row_h) {

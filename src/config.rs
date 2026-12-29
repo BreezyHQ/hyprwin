@@ -244,8 +244,10 @@ pub struct Launcher {
     /// An installed font family, or a path to a `.ttf`/`.otf` file (relative
     /// paths are relative to the config directory).
     pub emoji_font: String,
-    /// Which orc.pictures variant the GIF picker shows first.
+    /// Which GIFs the picker shows first.
     pub gif_style: GifStyle,
+    /// The user's KLIPY API key (empty = none).
+    pub klipy_key: String,
 }
 
 /// Window animations.
@@ -265,7 +267,7 @@ impl Default for Animations {
     }
 }
 
-/// orc.pictures offers every GIF in two styles.
+/// The GIFs the picker offers: orc.pictures in its two styles, and KLIPY.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GifStyle {
@@ -274,13 +276,16 @@ pub enum GifStyle {
     Orc,
     /// The Videorc versions.
     Videorc,
+    /// Any GIF, from KLIPY.
+    Klipy,
 }
 
 impl GifStyle {
-    pub fn toggled(self) -> Self {
+    pub fn next(self) -> Self {
         match self {
             GifStyle::Orc => GifStyle::Videorc,
-            GifStyle::Videorc => GifStyle::Orc,
+            GifStyle::Videorc => GifStyle::Klipy,
+            GifStyle::Klipy => GifStyle::Orc,
         }
     }
 
@@ -288,13 +293,14 @@ impl GifStyle {
         match self {
             GifStyle::Orc => "orc",
             GifStyle::Videorc => "videorc",
+            GifStyle::Klipy => "klipy",
         }
     }
 }
 
 impl Default for Launcher {
     fn default() -> Self {
-        Launcher { emoji_font: "Segoe UI Emoji".into(), gif_style: GifStyle::Orc }
+        Launcher { emoji_font: "Segoe UI Emoji".into(), gif_style: GifStyle::Orc, klipy_key: String::new() }
     }
 }
 
